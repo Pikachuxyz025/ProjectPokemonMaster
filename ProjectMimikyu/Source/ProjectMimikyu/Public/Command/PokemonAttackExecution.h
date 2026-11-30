@@ -11,7 +11,8 @@ enum class EPokemonAttackExecutionOutcome : uint8
 	Connected,
 	Missed,
 	Interrupted,
-	ActivationFailed
+	ActivationFailed,
+	Completed // Execution finished without measuring projectile contact.
 };
 
 struct FPokemonTrainerCommandSubmission
@@ -32,6 +33,7 @@ inline FName PokemonAttackOutcomeName(EPokemonAttackExecutionOutcome Outcome)
 	case EPokemonAttackExecutionOutcome::Missed: return TEXT("Missed");
 	case EPokemonAttackExecutionOutcome::Interrupted: return TEXT("Interrupted");
 	case EPokemonAttackExecutionOutcome::ActivationFailed: return TEXT("ActivationFailed");
+	case EPokemonAttackExecutionOutcome::Completed: return TEXT("Completed");
 	default: return NAME_None;
 	}
 }

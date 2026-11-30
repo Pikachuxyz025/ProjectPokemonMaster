@@ -208,20 +208,15 @@ void ATrainerCharacter::BeginPlay()
 
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
-		UE_LOG(
-			LogTemp,
-			Warning,
-			TEXT(
-				"[TrainerCollision] %s | Profile=%s | Enabled=%d | "
-				"ObjectType=%d | ResponseToPawn=%d"
-			),
+		UE_LOG(LogTemp, Warning, TEXT(
+			"[TrainerCollision] %s | Profile=%s | Enabled=%d | "
+			"ObjectType=%d | ResponseToPawn=%d"
+		),
 			*GetName(),
 			*Capsule->GetCollisionProfileName().ToString(),
 			static_cast<int32>(Capsule->GetCollisionEnabled()),
 			static_cast<int32>(Capsule->GetCollisionObjectType()),
-			static_cast<int32>(
-				Capsule->GetCollisionResponseToChannel(ECC_Pawn)
-				)
+			static_cast<int32>(Capsule->GetCollisionResponseToChannel(ECC_Pawn))
 		);
 	}
 
@@ -1264,9 +1259,10 @@ void ATrainerCharacter::ServerCallCommand_Implementation(int32 MoveIndex, const 
 		*RawHit.TraceEnd.ToString()
 	);
 
-	UPokemonCommandComponent* Command = CurrentPokemon->FindComponentByClass<UPokemonCommandComponent>();
+	UPokemonCommandComponent* Command = CurrentPokemon->GetCommandComponent();
 	FName Rejection;
 	UPokemonMoveDataAsset* Move = Command ? Command->ResolveMoveAtIndex(MoveIndex, Rejection) : nullptr;
+
 	if (UPokemonCommandComponent::IsSupportedSequencedMove(Move))
 	{
 		if (UPokemonIntentSequenceComponent* Intent = CurrentPokemon->GetIntentSequenceComponent())
@@ -1275,6 +1271,7 @@ void ATrainerCharacter::ServerCallCommand_Implementation(int32 MoveIndex, const 
 		}
 		return; // Supported melee rejection must never fall through to legacy execution.
 	}
+
 	CurrentPokemon->SetCommandTarget(CommandTarget);
 	CurrentPokemon->CallCommand(MoveIndex);
 }

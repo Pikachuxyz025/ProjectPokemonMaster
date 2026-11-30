@@ -32,6 +32,9 @@ public:
 
 	// Classification is independent of validation. Rejected melee never falls back to BT.
 	static bool IsSupportedSequencedMove(const UPokemonMoveDataAsset* Move);
+
+	static bool IsSupportedHeldMove(const UPokemonMoveDataAsset* Move);
+
 	UPokemonMoveDataAsset* ResolveMoveAtIndex(int32 MoveIndex, FName& OutReason) const;
 
 	FName ValidateSequencedCommand(UPokemonMoveDataAsset* Move, const FPokemonCommandTarget& Target,
@@ -138,7 +141,7 @@ private:
 	void CleanupCommand(APokemon_Parent* Pokemon);
 	void LogCommandEvent(const TCHAR* Event, FGuid CommandId, FGuid IntentId,
 		EPokemonAttackExecutionOutcome Outcome = EPokemonAttackExecutionOutcome::None, FName Reason = NAME_None) const;
-
+	FGameplayAbilitySpecHandle FindHeldMoveSpec(const UPokemonMoveDataAsset* Move, FGameplayTag& OutSlotTag) const;
 private:
 	UPROPERTY()
 	TObjectPtr<APokemon_Parent> OwnerPokemon;

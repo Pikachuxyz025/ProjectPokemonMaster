@@ -222,6 +222,27 @@ bool UPokemonCommandComponent::IsSupportedSequencedMove(const UPokemonMoveDataAs
 	return CDO && CDO->MoveActionTag.MatchesTagExact(FPokemonGameplayTags::Get().PokemonMoves_MoveAction_Melee);
 }
 
+bool UPokemonCommandComponent::IsSupportedHeldMove(const UPokemonMoveDataAsset* Move)
+{
+	if(!Move||!Move->bSupportsHeldCommand||!Move->Ability)
+	{
+		return false;
+	}
+
+	const auto CDO = Cast<UPokemonDamageGameplayAbilities>(Move->Ability->GetDefaultObject());
+	
+	if (!CDO)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[PokemonCommand] Held move %s has no valid ability CDO."), *GetNameSafe(Move));
+		return false;
+	}
+
+	const FPokemonGameplayTags& Tags = FPokemonGameplayTags::Get();
+
+	return CDO->MoveActionTag.MatchesTagExact(Tags.PokemonMoves_MoveAction_Projectile) 
+		|| CDO->MoveActionTag.MatchesTagExact(Tags.PokemonMoves_MoveAction_Melee);
+}
+
 void UPokemonCommandComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bCommandEndingPlay = true;
@@ -532,6 +553,50 @@ void UPokemonCommandComponent::LogCommandEvent(const TCHAR* Event, FGuid Command
 	if (CVarPokemonCommandDebug.GetValueOnGameThread() == 0) return;
 	UE_LOG(LogTemp, Log, TEXT("[PokemonCommand] %s CommandId=%s ParentIntentId=%s Outcome=%s Reason=%s"),
 		Event, *CommandId.ToString(), *IntentId.ToString(), *PokemonAttackOutcomeName(Outcome).ToString(), *Reason.ToString());
+}
+
+FGameplayAbilitySpecHandle UPokemonCommandComponent::FindHeldMoveSpec(const UPokemonMoveDataAsset* Move, FGameplayTag& OutSlotTag) const
+{
+	OutSlotTag = FGameplayTag::EmptyTag;
+
+	APokemon_Parent* Pokemon = GetOwnerPokemon();
+
+	const auto* Moveset = Pokemon ? Pokemon->GetMovesetComponent() : nullptr;
+
+	const auto* State = Moveset ? Moveset->FindRuntimeState(Move) : nullptr;
+
+	auto* ASC = Pokemon ? Pokemon->GetPokemonASC() : nullptr;
+
+	if (!State || !State->InputTag.IsValid() || !ASC)
+	{
+		return {};
+	}
+
+	// This tag was captured for this Pokémon
+	// when its runtime moveset was built.
+	OutSlotTag = State->InputTag;
+
+	FGameplayAbilitySpecHandle Result;
+
+	for (const FGameplayAbilitySpec& Spec : ASC->GetActivatableAbilities())
+	{
+		if (Spec.SourceObject.Get() != Move || !Spec.GetDynamicSpecSourceTags().HasTagExact(OutSlotTag))
+		{
+			continue;
+		}
+
+		if (Result.IsValid()||!Spec.Ability
+			|| Spec.Ability->GetClass() != Move->Ability
+			||Spec.IsActive())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FindHeldMoveSpec found multiple matching specs for move %s and tag %s."), *GetNameSafe(Move), *OutSlotTag.ToString());
+			return {};
+		}
+
+		Result = Spec.Handle;
+	}
+
+	return Result;
 }
 
 bool UPokemonCommandComponent::ResolveDodgeDirection(FGameplayTag DirectionTag, const FVector& ReferenceForward, FVector& OutWorldDirection) const
