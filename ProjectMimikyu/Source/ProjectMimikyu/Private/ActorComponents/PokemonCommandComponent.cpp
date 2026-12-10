@@ -338,7 +338,7 @@ FName UPokemonCommandComponent::ValidateSequencedCommand(UPokemonMoveDataAsset* 
 
 		if (!FindHeldMoveSpec(Move, SlotTag).IsValid())
 		{
-			return TEXT("InvalidMoveInputTag");
+			return TEXT("HeldMoveSpecUnavailable");
 		}
 	}
 	else if (!Move->InputTag.IsValid())
