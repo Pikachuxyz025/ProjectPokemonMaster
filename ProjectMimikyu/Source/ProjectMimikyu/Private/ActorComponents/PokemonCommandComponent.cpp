@@ -425,7 +425,8 @@ FPokemonTrainerCommandSubmission UPokemonCommandComponent::ReserveSequencedComma
 	FPokemonTrainerCommandSubmission Submission;
 
 	Submission.Reason = IntentId.IsValid() ?
-		ValidateSequencedCommand(Move, Target) : FName(TEXT("InvalidParentIntent"));
+		ValidateSequencedCommand(Move, Target, FGuid(), bHeldMove)
+		: FName(TEXT("InvalidParentIntent"));
 
 	if (!Submission.Reason.IsNone()) return Submission;
 
