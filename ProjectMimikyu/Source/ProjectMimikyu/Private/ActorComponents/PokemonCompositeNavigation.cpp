@@ -84,8 +84,10 @@ bool UPokemonNavigationComponent::TryCompletePlayerMove()
 		return false;
 	}
 	const FVector Feet = Pokemon->GetCharacterMovement()->GetActorFeetLocation();
+
 	const float Radius = CurrentNavigationRequest.AcceptableRadius > 0.f
 		? CurrentNavigationRequest.AcceptableRadius : PlayerCommandAcceptableRadius;
+
 	// A landing on another level cannot finish a destination directly above/below it.
 	if (FVector::Dist2D(Feet, CurrentNavigationRequest.TargetLocation) > Radius
 		|| FMath::Abs(Feet.Z - CurrentNavigationRequest.TargetLocation.Z)
@@ -148,12 +150,15 @@ FPokemonCompositeMoveCost UPokemonNavigationComponent::EstimateCompositeCost(
 	Cost.Ground = GroundCost;
 	Cost.Jump = JumpCost;
 	APokemon_Parent* Pokemon = Cast<APokemon_Parent>(GetOwner());
+
 	const double Speed = FMath::Max(1.f, Pokemon->GetNaturalTraversalMovementSpeed());
 	const FVector& ParentDestination = CurrentNavigationRequest.TargetLocation;
 	Cost.Remaining = FVector::Dist(Exit, ParentDestination) / Speed;
+
 	UNavigationPath* Route = UNavigationSystemV1::FindPathToLocationSynchronously(
 		GetWorld(), Exit, ParentDestination, OwnerPawn,
 		CachedAIController ? CachedAIController->GetDefaultNavigationFilterClass() : nullptr);
+
 	if (Route && Route->IsValid() && !Route->PathPoints.IsEmpty())
 	{
 		const double WeightedCost = Route->GetPathCost();

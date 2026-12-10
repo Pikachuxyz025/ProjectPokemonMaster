@@ -38,10 +38,10 @@ public:
 	UPokemonMoveDataAsset* ResolveMoveAtIndex(int32 MoveIndex, FName& OutReason) const;
 
 	FName ValidateSequencedCommand(UPokemonMoveDataAsset* Move, const FPokemonCommandTarget& Target,
-		FGuid ReplacedOwnedCommandId = FGuid()) const;
+		FGuid ReplacedOwnedCommandId = FGuid(),bool bHeldMove = false) const;
 
 	FPokemonTrainerCommandSubmission ReserveSequencedCommand(UPokemonMoveDataAsset* Move,
-		const FPokemonCommandTarget& Target, FGuid ParentIntentId);
+		const FPokemonCommandTarget& Target, FGuid ParentIntentId, bool bHeldMove = false);
 
 	// Questions if the command is still active and owned by this component. If so, it is executed and resolved with a success outcome.
 	bool ExecuteSequencedCommand(FGuid CommandId);
@@ -135,7 +135,7 @@ public:
 private:
 	friend class UPokemonGameplayAbilities;
 	APokemon_Parent* GetOwnerPokemon() const;
-	FName ValidateMoveReservation(UPokemonMoveDataAsset* Move, FGuid ReplacedOwnedCommandId = FGuid()) const;
+	FName ValidateMoveReservation(UPokemonMoveDataAsset* Move, FGuid ReplacedOwnedCommandId = FGuid(),FGameplayTag SlotTag = FGameplayTag()) const;
 	void InstallCommand(UPokemonMoveDataAsset* Move, const FPokemonCommandTarget& Target, FGuid IntentId);
 	bool FinishCommand(FGuid CommandId, EPokemonAttackExecutionOutcome Outcome, FName Reason);
 	void CleanupCommand(APokemon_Parent* Pokemon);
@@ -176,7 +176,9 @@ private:
 	FGameplayTag ReservedInputTag;
 	FGameplayAbilitySpecHandle SequencedAbilityHandle;
 	TWeakObjectPtr<UPokemonGameplayAbilities> SequencedAbility;
+
 	bool bSequenceManaged = false;
+	bool bHeldCommand = false;
 	bool bSequencedAttackConnected = false;
 	bool bSequencedExecutionRequested = false;
 	bool bSequencedCancellationRequested = false;

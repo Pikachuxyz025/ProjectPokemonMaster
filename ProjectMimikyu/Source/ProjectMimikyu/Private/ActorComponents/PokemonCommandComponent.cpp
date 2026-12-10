@@ -264,35 +264,98 @@ UPokemonMoveDataAsset* UPokemonCommandComponent::ResolveMoveAtIndex(int32 MoveIn
 	return Move;
 }
 
-FName UPokemonCommandComponent::ValidateMoveReservation(UPokemonMoveDataAsset* Move, FGuid ReplacedOwnedCommandId) const
+FName UPokemonCommandComponent::ValidateMoveReservation(UPokemonMoveDataAsset* Move, FGuid ReplacedOwnedCommandId,FGameplayTag SlotTag) const
 {
 	APokemon_Parent* Pokemon = GetOwnerPokemon();
-	if (!Pokemon || bCommandEndingPlay || IsSequencedExecutionEnding()) return TEXT("CommandUnavailable");
-	if (!Pokemon->CanAct()) return TEXT("OwnerCannotAct");
-	if (IsCommandActive() && !IsSequencedCommand(ReplacedOwnedCommandId)) return TEXT("CommandAlreadyActive");
+
+	if (!Pokemon || bCommandEndingPlay || IsSequencedExecutionEnding()) 
+		return TEXT("CommandUnavailable");
+
+	if (!Pokemon->CanAct()) 
+		return TEXT("OwnerCannotAct");
+
+	if (IsCommandActive() && !IsSequencedCommand(ReplacedOwnedCommandId))
+		return TEXT("CommandAlreadyActive");
+
 	if (!Move) return TEXT("MoveUnavailable");
 	const UMovesetComponent* Moveset = Pokemon->GetMovesetComponent();
+
 	if (!Moveset || !Moveset->CanUseMove(Move)) return TEXT("MoveResourceUnavailable");
 	UPokemonAbilitySystemComponent* ASC = Pokemon->GetPokemonASC();
-	if (!ASC) return TEXT("AbilitySystemUnavailable");
-	const FGameplayTag* Cooldown = FPokemonGameplayTags::Get().InputsToCooldowns.Find(Move->InputTag);
-	if (Cooldown && ASC->HasMatchingGameplayTag(*Cooldown)) return TEXT("MoveOnCooldown");
+
+	if (!ASC) 
+		return TEXT("AbilitySystemUnavailable");
+
+	const FGameplayTag* Cooldown = FPokemonGameplayTags::Get().InputsToCooldowns.Find(SlotTag.IsValid()?
+		SlotTag : Move->InputTag);
+
+	if (Cooldown && ASC->HasMatchingGameplayTag(*Cooldown)) 
+		return TEXT("MoveOnCooldown");
+
 	return NAME_None;
 }
 
 FName UPokemonCommandComponent::ValidateSequencedCommand(UPokemonMoveDataAsset* Move,
-	const FPokemonCommandTarget& Target, FGuid ReplacedOwnedCommandId) const
+	const FPokemonCommandTarget& Target, FGuid ReplacedOwnedCommandId,bool bHeldMove) const
 {
 	const APokemon_Parent* Pokemon = GetOwnerPokemon();
-	if (!Pokemon || !Pokemon->HasAuthority()) return TEXT("AuthorityRequired");
-	if (!IsSupportedSequencedMove(Move)) return TEXT("UnsupportedAttackAction");
+
+	if (!Pokemon || !Pokemon->HasAuthority()) 
+	{
+		return TEXT("AuthorityRequired");
+	}
+
+	if (bHeldMove ? !IsSupportedHeldMove(Move) : !IsSupportedSequencedMove(Move))
+	{
+		return TEXT("UnsupportedAttackAction");
+	}
+
 	if (!Target.IsValidTarget() || Target.TargetLocation.ContainsNaN() || Target.ImpactNormal.ContainsNaN()
-		|| (!Target.HasTargetActor() && !Target.HasTargetLocation())) return TEXT("InvalidCommandTarget");
-	if (!Move->InputTag.IsValid()) return TEXT("InvalidMoveInputTag");
-	const auto Policy = Move->Ability->GetDefaultObject<UPokemonGameplayAbilities>()->GetInstancingPolicy();
+		|| (!Target.HasTargetActor() && !Target.HasTargetLocation()))
+	{
+		return TEXT("InvalidCommandTarget");
+	}
+
+	FGameplayTag SlotTag;
+
+	if(bHeldMove)
+	{
+		const auto* Ability = 
+			CastChecked<UPokemonDamageGameplayAbilities>(Move->Ability->GetDefaultObject());
+
+		const auto Net = Ability->GetNetExecutionPolicy();
+
+		if (Net != EGameplayAbilityNetExecutionPolicy::ServerOnly &&
+			Net != EGameplayAbilityNetExecutionPolicy::ServerInitiated)
+		{
+			return TEXT("HeldMoveRequiresServerExecution");
+		}
+
+		if (!IsSupportedSequencedMove(Move)&&Ability->bUseAuthoritativeCombatOutcomes)
+		{
+			return TEXT("HeldProjectileUsesMeleeOutcomes");
+		}
+
+		if (!FindHeldMoveSpec(Move, SlotTag).IsValid())
+		{
+			return TEXT("InvalidMoveInputTag");
+		}
+	}
+	else if (!Move->InputTag.IsValid())
+	{
+		return TEXT("InvalidMoveInputTag");
+	}
+
+	const auto Policy = Move->Ability
+		->GetDefaultObject<UPokemonGameplayAbilities>()->GetInstancingPolicy();
+
 	if (Policy != EGameplayAbilityInstancingPolicy::InstancedPerActor
-		&& Policy != EGameplayAbilityInstancingPolicy::InstancedPerExecution) return TEXT("AttackAbilityMustBeInstanced");
-	return ValidateMoveReservation(Move, ReplacedOwnedCommandId);
+		&& Policy != EGameplayAbilityInstancingPolicy::InstancedPerExecution)
+	{
+		return TEXT("AttackAbilityMustBeInstanced");
+	}
+
+	return ValidateMoveReservation(Move, ReplacedOwnedCommandId, SlotTag);
 }
 
 void UPokemonCommandComponent::InstallCommand(UPokemonMoveDataAsset* Move, const FPokemonCommandTarget& Target, FGuid IntentId)
@@ -357,14 +420,40 @@ bool UPokemonCommandComponent::TryCallCommand(int32 MoveIndex)
 }
 
 FPokemonTrainerCommandSubmission UPokemonCommandComponent::ReserveSequencedCommand(
-	UPokemonMoveDataAsset* Move, const FPokemonCommandTarget& Target, FGuid IntentId)
+	UPokemonMoveDataAsset* Move, const FPokemonCommandTarget& Target, FGuid IntentId, bool bHeldMove)
 {
 	FPokemonTrainerCommandSubmission Submission;
-	Submission.Reason = IntentId.IsValid() ? ValidateSequencedCommand(Move, Target) : FName(TEXT("InvalidParentIntent"));
+
+	Submission.Reason = IntentId.IsValid() ?
+		ValidateSequencedCommand(Move, Target) : FName(TEXT("InvalidParentIntent"));
+
 	if (!Submission.Reason.IsNone()) return Submission;
+
+	FGameplayTag SlotTag;
+
+	const FGameplayAbilitySpecHandle HeldSpec = bHeldMove ?
+		FindHeldMoveSpec(Move, SlotTag) : FGameplayAbilitySpecHandle();
+
+	if (bHeldMove && !HeldSpec.IsValid())
+	{
+		Submission.Reason = TEXT("HeldMoveSpecUnavailable");
+		return Submission;
+	}
+
 	InstallCommand(Move, Target, IntentId);
+
+	bHeldCommand = bHeldMove;
+
+	if (bHeldMove)
+	{
+		ReservedInputTag = SlotTag;
+		SequencedAbilityHandle = HeldSpec;
+	}
+
 	Submission.CommandId = ActiveTrainerCommandId;
+
 	LogCommandEvent(TEXT("Reserved"), Submission.CommandId, IntentId);
+
 	return Submission;
 }
 
@@ -506,12 +595,15 @@ bool UPokemonCommandComponent::FinishCommand(FGuid CommandId, EPokemonAttackExec
 	const bool bReportSequence = bSequenceManaged;
 	const FGuid IntentId = ParentIntentId;
 	APokemon_Parent* Pokemon = GetOwnerPokemon();
+
 	// No new reservation may enter while old GAS/BT cleanup can still call back.
 	bCommandCleanupInProgress = true;
 	ActiveTrainerCommandId.Invalidate();
 	ParentIntentId.Invalidate();
 	ActivePokemonMove = nullptr;
 	bSequenceManaged = false;
+	bHeldCommand = false;
+
 	bSequencedExecutionRequested = false;
 	bSequencedCancellationRequested = false;
 	SequencedCancellationReason = NAME_None;
@@ -585,11 +677,19 @@ FGameplayAbilitySpecHandle UPokemonCommandComponent::FindHeldMoveSpec(const UPok
 			continue;
 		}
 
-		if (Result.IsValid()||!Spec.Ability
-			|| Spec.Ability->GetClass() != Move->Ability
-			||Spec.IsActive())
+		if (Result.IsValid())
 		{
-			UE_LOG(LogTemp, Warning, TEXT("FindHeldMoveSpec found multiple matching specs for move %s and tag %s."), *GetNameSafe(Move), *OutSlotTag.ToString());
+			UE_LOG(LogTemp, Warning,
+				TEXT("FindHeldMoveSpec: Multiple matching specs.")); // We aren't going to have two of the same move
+			return {};
+		}
+
+		if (!Spec.Ability ||
+			Spec.Ability->GetClass() != Move->Ability ||
+			Spec.IsActive())
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("FindHeldMoveSpec: Invalid or unavailable spec."));
 			return {};
 		}
 
