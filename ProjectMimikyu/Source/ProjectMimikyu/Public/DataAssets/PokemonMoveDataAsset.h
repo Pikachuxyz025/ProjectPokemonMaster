@@ -56,7 +56,7 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Resources|Stamina", meta = (ClampMin = "0.0", UIMin = "0.0"))
 	float SustainedStaminaCostPerSecond = 0.f;
 
-	// Trainer slot input may sustain this move's existing activation.
+	// This move supports held execution.
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Command|Input")
 	bool bSupportsHeldCommand = false;
 

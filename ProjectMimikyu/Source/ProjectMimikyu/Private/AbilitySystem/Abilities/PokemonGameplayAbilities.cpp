@@ -6,6 +6,7 @@
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
 #include "Abilities/Tasks/AbilityTask_WaitGameplayEvent.h"
 #include "ActorComponents/PokemonAirborneRecoveryTelemetryComponent.h"
+#include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "DataAssets/PokemonDataAsset.h"
 #include "DataAssets/PokemonMoveDataAsset.h"
 #include "DataAssets/PokemonMoveAnimationSet.h"
@@ -46,17 +47,52 @@ bool UPokemonGameplayAbilities::CanActivateAbility(const FGameplayAbilitySpecHan
 	return true;
 }
 
+bool UPokemonGameplayAbilities::IsTrainerHoldingThisMove() const
+{
+	if (!bHeldMoveExecution || !IsActive())
+	{
+		return false;
+}
+
+	const APokemon_Parent* Pokemon = GetAvatarPokemon();
+
+	const auto* Intent = Pokemon ? Pokemon->GetIntentSequenceComponent() : nullptr;
+
+	const auto* Command = Pokemon ? Pokemon->GetCommandComponent() : nullptr;
+
+	return Intent && Command
+		&& Intent->IsHeldMoveCommand(SequencedCommandId)
+		&& Command->OwnsActiveSequencedAbility(this, SequencedCommandId);
+}
+
 void UPokemonGameplayAbilities::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData)
 {
 	SequencedCommandId.Invalidate();
+
+	bHeldMoveExecution = false;
 
 	SequencedActivationFailure = NAME_None;
 
 	if (APokemon_Parent* Pokemon = ActorInfo ? Cast<APokemon_Parent>(ActorInfo->AvatarActor.Get()) : nullptr)
 	{
-		if (UPokemonCommandComponent* Command = Pokemon->FindComponentByClass<UPokemonCommandComponent>())
+		if (UPokemonCommandComponent* Command = Pokemon->GetCommandComponent())
 		{
 			SequencedCommandId = Command->BindSequencedAbility(this, Handle);
+
+			bHeldMoveExecution = SequencedCommandId.IsValid()
+				&& Command->bHeldCommand;
+
+			if (bHeldMoveExecution && !IsTrainerHoldingThisMove())
+			{
+				EndAbility(
+					Handle,
+					ActorInfo,
+					ActivationInfo,
+					true,
+					true);
+
+				return;
+			}
 		}
 	}
 	const FGuid ActivatingCommandId = SequencedCommandId;

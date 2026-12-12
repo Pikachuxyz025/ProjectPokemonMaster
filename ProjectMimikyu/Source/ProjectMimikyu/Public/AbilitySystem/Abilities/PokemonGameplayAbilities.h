@@ -102,6 +102,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Pokemon|Command")
 	bool IsSequencedExecution() const { return SequencedCommandId.IsValid(); }
 
+	UFUNCTION(BlueprintPure, BlueprintAuthorityOnly,Category = "Pokemon|Command")
+	bool IsTrainerHoldingThisMove() const;
+
+	bool IsHeldMoveExecution() const { return bHeldMoveExecution; }
+
 	void EndSequencedExecution(FGuid OwnedCommandId, bool bWasCancelled);
 	bool CanEndSequencedExecutionImmediately() const { return ScopeLockCount == 0 && !bSequencedEndInProgress; }
 
@@ -286,6 +291,9 @@ protected:
 private:
 	// The command ID that this ability is executing in sequence with, if any.
 	FGuid SequencedCommandId;
+
+	// A bool that indicates whether this ability is currently executing as part of a held move command.
+	bool bHeldMoveExecution = false;
 
 	// The FName that indicates the reason for a sequenced activation failure, if any.
 	FName SequencedActivationFailure = NAME_None;
