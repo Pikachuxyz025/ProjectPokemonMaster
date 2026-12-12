@@ -14,6 +14,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "TimerManager.h"
+#include "Templates/UnrealTemplate.h"
 
 namespace
 {
@@ -490,32 +491,93 @@ bool UPokemonCommandComponent::IsSequencedExecutionEnding() const
 bool UPokemonCommandComponent::ExecuteSequencedCommand(FGuid CommandId)
 {
 	APokemon_Parent* Pokemon = GetOwnerPokemon();
-	if (!Pokemon || !Pokemon->HasAuthority() || !IsSequencedCommand(CommandId) || bSequencedExecutionRequested) return false;
+
+	if (!Pokemon
+		|| !Pokemon->HasAuthority()
+		|| !IsSequencedCommand(CommandId)
+		|| bSequencedExecutionRequested)
+	{
+		return false;
+	}
+
 	bSequencedExecutionRequested = true;
 	UPokemonAbilitySystemComponent* ASC = Pokemon->GetPokemonASC();
-	// Match exactly the first tag match used by ActivateAbilityByTag, and verify the
-	// reserved move/class/source before allowing that method to activate anything.
-	if (ASC)
+
+	// Held commands must still own the exact reserved grant.
+	if (bHeldCommand)
 	{
+		FGameplayTag SlotTag;
+
+		if (!Pokemon->CanAct()
+			|| FindHeldMoveSpec(ActivePokemonMove, SlotTag) != SequencedAbilityHandle
+			|| SlotTag != ReservedInputTag)
+		{
+			FinishCommand(CommandId, EPokemonAttackExecutionOutcome::ActivationFailed, TEXT("HeldMoveReservationLost"));
+			return false;
+		}
+	}
+	else if (ASC)
+	{
+		// Preserve the existing melee activation path.
 		for (const FGameplayAbilitySpec& Spec : ASC->GetActivatableAbilities())
 		{
-			if (!Spec.GetDynamicSpecSourceTags().HasTagExact(ReservedInputTag)) continue;
-			if (Spec.Ability && Spec.Ability->GetClass() == ActivePokemonMove->Ability
-				&& Spec.SourceObject.Get() == ActivePokemonMove && !Spec.IsActive())
+			if (!Spec.GetDynamicSpecSourceTags().HasTagExact(ReservedInputTag))
+			{
+				continue;
+			}
+
+			if (Spec.Ability
+				&& Spec.Ability->GetClass() == ActivePokemonMove->Ability
+				&& Spec.SourceObject.Get() == ActivePokemonMove
+				&& !Spec.IsActive())
 			{
 				SequencedAbilityHandle = Spec.Handle;
 			}
+
 			break;
 		}
 	}
-	if (!SequencedAbilityHandle.IsValid())
+	if (!ASC || !SequencedAbilityHandle.IsValid())
 	{
-		FinishCommand(CommandId, EPokemonAttackExecutionOutcome::ActivationFailed, TEXT("ReservedAbilityUnavailable"));
+		FinishCommand(
+			CommandId,
+			EPokemonAttackExecutionOutcome::ActivationFailed,
+			TEXT("ReservedAbilityUnavailable"));
+
 		return false;
 	}
+
 	LogCommandEvent(TEXT("Execute"), CommandId, ParentIntentId);
-	const bool bActivated = ASC->ActivateAbilityByTag(ReservedInputTag);
-	// Activation may synchronously end and start a different action/command.
+
+	bool bActivated;
+
+	if (bHeldCommand)
+	{
+		TGuardValue<FGuid>Dispatch(DispatchingHeldCommandId, CommandId);
+
+		bActivated = ASC->TryActivateAbility(SequencedAbilityHandle, false);
+
+		if (IsSequencedCommand(CommandId) && !SequencedAbility.IsValid())
+		{
+			FinishCommand(
+				CommandId,
+				bSequencedCancellationRequested
+				? EPokemonAttackExecutionOutcome::Interrupted
+				: EPokemonAttackExecutionOutcome::ActivationFailed,
+				bSequencedCancellationRequested
+				? SequencedCancellationReason
+				: FName(TEXT("HeldAbilityDidNotBind")));
+
+			return false;
+
+		}
+	}
+	else
+	{
+		bActivated = ASC->ActivateAbilityByTag(ReservedInputTag);
+	}
+
+	// Activation may synchronously end and start  a different action/command.
 	if (!bActivated && IsSequencedCommand(CommandId))
 	{
 		FinishCommand(CommandId, EPokemonAttackExecutionOutcome::ActivationFailed, TEXT("AbilityActivationRejected"));
@@ -561,6 +623,14 @@ bool UPokemonCommandComponent::CancelSequencedCommand(FGuid OwnedCommandId, FNam
 	if (!GetOwner()->HasAuthority() || !IsSequencedCommand(OwnedCommandId) || bSequencedCancellationRequested) return false;
 	bSequencedCancellationRequested = true;
 	SequencedCancellationReason = Reason.IsNone() ? FName(TEXT("IntentCancelled")) : Reason;
+
+	// GAS PreActivate can notify observers before our native ActivateAbility binds.
+	// Presereve the reservation until dispatch completes.
+	if (DispatchingHeldCommandId == OwnedCommandId && !SequencedAbility.IsValid())
+	{
+		return true;
+	}
+
 	if (UPokemonGameplayAbilities* Ability = SequencedAbility.Get(); Ability && Ability->IsActive())
 	{
 		Ability->EndSequencedExecution(OwnedCommandId, true);

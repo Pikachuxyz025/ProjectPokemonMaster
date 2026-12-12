@@ -179,6 +179,7 @@ private:
 
 	bool bSequenceManaged = false;
 	bool bHeldCommand = false;
+	FGuid DispatchingHeldCommandId;
 	bool bSequencedAttackConnected = false;
 	bool bSequencedExecutionRequested = false;
 	bool bSequencedCancellationRequested = false;
