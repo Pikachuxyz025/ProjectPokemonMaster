@@ -195,6 +195,8 @@ private:
 
 	FGameplayTag GetCooldownTag() const;
 
+	FGuid CommitedHeldCommandId;
+
 	FGuid LastReportedWhiffCommandId;
 	FGuid RecoveryCommandId;
 

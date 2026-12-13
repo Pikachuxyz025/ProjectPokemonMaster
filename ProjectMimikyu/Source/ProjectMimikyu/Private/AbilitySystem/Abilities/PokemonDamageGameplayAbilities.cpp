@@ -1099,6 +1099,21 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 		return false;
 	}
 
+	const FGuid CommitID = GetSequencedCommandId();
+
+	if (IsHeldMoveExecution())
+	{
+		if (!IsTrainerHoldingThisMove())
+		{
+			return false;
+		}
+
+		if (CommitedHeldCommandId == CommitID)
+		{
+			return true;
+		}
+	}
+
 	// 1) Cooldown Check
 	const FGameplayTag CurrentCooldownTag = GetCooldownTag();
 	if (CurrentCooldownTag.IsValid() && ASC->HasMatchingGameplayTag(CurrentCooldownTag))
@@ -1117,6 +1132,12 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 
 		RecordSequencedActivationFailure(TEXT("CommitCostRejected"));
 		return false;
+	}
+
+	// Mark the paid activation before cost or cooldown callbacks can re-enter it.
+	if (IsHeldMoveExecution())
+	{
+		CommitedHeldCommandId = CommitID;
 	}
 
 	// 3) Apply cost + cooldown manually
