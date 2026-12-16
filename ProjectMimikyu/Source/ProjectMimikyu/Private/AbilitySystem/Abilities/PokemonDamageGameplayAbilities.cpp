@@ -1108,7 +1108,7 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 			return false;
 		}
 
-		if (CommitedHeldCommandId == CommitID)
+		if (CommittedHeldCommandId == CommitID)
 		{
 			return true;
 		}
@@ -1137,7 +1137,7 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 	// Mark the paid activation before cost or cooldown callbacks can re-enter it.
 	if (IsHeldMoveExecution())
 	{
-		CommitedHeldCommandId = CommitID;
+		CommittedHeldCommandId = CommitID;
 	}
 
 	// 3) Apply cost + cooldown manually

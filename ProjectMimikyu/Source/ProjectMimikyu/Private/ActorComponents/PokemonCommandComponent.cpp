@@ -611,9 +611,29 @@ void UPokemonCommandComponent::NotifySequencedAbilityEnded(UPokemonGameplayAbili
 	// returns. Compare identity without dereferencing the retired weak object.
 	if (!IsSequencedCommand(CommandId) || !Ability
 		|| !SequencedAbility.HasSameIndexAndSerialNumber(TWeakObjectPtr<UPokemonGameplayAbilities>(Ability))) return;
-	const EPokemonAttackExecutionOutcome Outcome = (bWasCancelled || bSequencedCancellationRequested) ? EPokemonAttackExecutionOutcome::Interrupted
-		: !ActivationFailure.IsNone() ? EPokemonAttackExecutionOutcome::ActivationFailed
-		: bSequencedAttackConnected ? EPokemonAttackExecutionOutcome::Connected : EPokemonAttackExecutionOutcome::Missed;
+
+	EPokemonAttackExecutionOutcome Outcome;
+
+	if (bWasCancelled || bSequencedCancellationRequested)
+	{
+		Outcome = EPokemonAttackExecutionOutcome::Interrupted;
+	}
+	else if (!ActivationFailure.IsNone())
+	{
+		Outcome = EPokemonAttackExecutionOutcome::ActivationFailed;
+	}
+	else if (bHeldCommand &&
+		!IsSupportedSequencedMove(ActivePokemonMove))
+	{
+		Outcome = EPokemonAttackExecutionOutcome::Completed;
+	}
+	else
+	{
+		Outcome = bSequencedAttackConnected
+			? EPokemonAttackExecutionOutcome::Connected
+			: EPokemonAttackExecutionOutcome::Missed;
+	}
+
 	FinishCommand(CommandId, Outcome, bSequencedCancellationRequested ? SequencedCancellationReason
 		: bWasCancelled ? FName(TEXT("AbilityCancelled")) : ActivationFailure);
 }
@@ -645,7 +665,8 @@ void UPokemonCommandComponent::AttackEnded()
 {
 	// GA_Base calls this without an identity from Blueprint OnEndAbility. The native
 	// identified EndAbility resolves AFTER GAS has destroyed its old tasks.
-	if (bCommandCleanupInProgress || SequencedAbilityEndDepth > 0) return;
+	if (bHeldCommand||bCommandCleanupInProgress || SequencedAbilityEndDepth > 0) return;
+
 	if (bSequenceManaged)
 	{
 		if (UPokemonGameplayAbilities* Ability = SequencedAbility.Get(); Ability && Ability->IsActive())
@@ -662,8 +683,19 @@ void UPokemonCommandComponent::AttackEnded()
 
 bool UPokemonCommandComponent::FinishCommand(FGuid CommandId, EPokemonAttackExecutionOutcome Outcome, FName Reason)
 {
-	if (bCommandCleanupInProgress || !CommandId.IsValid() || CommandId != ActiveTrainerCommandId) return false;
+	if (bCommandCleanupInProgress 
+		|| !CommandId.IsValid() 
+		|| CommandId != ActiveTrainerCommandId) 
+	{
+		return false;
+	}
+
 	const bool bReportSequence = bSequenceManaged;
+
+	// Execution-only held projectiles own neither a BT task
+	// nor the legacy melee movementg and hit delegates
+	const bool bLegacyCleanup = !bHeldCommand || IsSupportedSequencedMove(ActivePokemonMove);
+
 	const FGuid IntentId = ParentIntentId;
 	APokemon_Parent* Pokemon = GetOwnerPokemon();
 
@@ -680,15 +712,30 @@ bool UPokemonCommandComponent::FinishCommand(FGuid CommandId, EPokemonAttackExec
 	SequencedCancellationReason = NAME_None;
 	bSequencedAttackConnected = false;
 	bAttackJumpConsumed = false;
+
 	AuthorizedTraversalMomentum = FVector::ZeroVector;
 	ReservedInputTag = FGameplayTag();
 	SequencedAbilityHandle = FGameplayAbilitySpecHandle();
 	SequencedAbility.Reset();
+
 	ClearCommandTarget();
-	CleanupCommand(Pokemon);
+
+	if (bLegacyCleanup)
+	{
+		CleanupCommand(Pokemon);
+	}
+
 	bCommandCleanupInProgress = false;
-	if (bReportSequence) LogCommandEvent(TEXT("Resolved"), CommandId, IntentId, Outcome, Reason);
-	if (Pokemon) Pokemon->OnAttackEnd.Broadcast();
+	if (bReportSequence) 
+	{
+		LogCommandEvent(TEXT("Resolved"), CommandId, IntentId, Outcome, Reason);
+	}
+
+	if (bLegacyCleanup && Pokemon)
+	{
+		Pokemon->OnAttackEnd.Broadcast();
+	}
+
 	// Nothing mutates command ownership after either result bus; listeners may submit.
 	if (bReportSequence) OnTrainerCommandResolved.Broadcast(CommandId, Outcome, Reason);
 	return true;
