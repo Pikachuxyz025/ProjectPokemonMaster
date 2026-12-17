@@ -544,6 +544,9 @@ public:
 	UFUNCTION(BlueprintCallable)
 	UAttributeSet* GetAttributeSet() const { return AttributeSet; }
 
+	UFUNCTION(BlueprintPure,Category = "Field Presence")
+	UPokemonFieldPresenceComponent* GetFieldPresenceComponent() const { return FieldPresenceComponent; }
+
 	UFUNCTION(BlueprintCallable,BlueprintPure)
 	UPokemonAbilitySystemComponent* GetPokemonASC();
 

@@ -14,6 +14,8 @@ class UPokemonCommandComponent;
 class ACharacter;
 class UPokemonJumpExecutionComponent;
 class UPokemonStaminaComponent;
+class ATrainerCharacter;
+class UPokemonMoveDataAsset;
 
 // Owns ordered high-level actions; navigation continues to own all walk/jump segments.
 UCLASS(ClassGroup = (Pokemon), meta = (BlueprintSpawnableComponent))
@@ -38,6 +40,14 @@ public:
 	const FPokemonIntentSequence& GetCurrentSequence() const { return CurrentSequence; }
 
 	FPokemonIntentResolvedSignature OnIntentResolved;
+
+	bool HasHeldMove() const
+	{
+		return HeldMoveIntentId.IsValid();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Pokemon|Intent")
+	bool IsHeldMoveCommand(FGuid CommandId) const;
 
 	bool IsRunningAttackExecutionForCommand(FGuid CommandId) const;
 
@@ -136,6 +146,19 @@ private:
 
 	uint64 IntentMutationSerial = 0;
 	bool bEndingPlay = false;
+	
+	// The component owner supplies the Pokemon Identity
+	TWeakObjectPtr<ATrainerCharacter> HeldMoveTrainer;
+
+	int32 HeldMoveIndex = INDEX_NONE;
+
+	int64 HeldMoveActivation = 0;
+
+	FGuid HeldMoveIntentId;
+
+	bool HasEligibleHeldMoveOwner() const;
+
+	bool CanInstallHeldMove(FGuid IntentId, const UPokemonMoveDataAsset* Move) const;
 
 	FGuid SubmitSequence(const TArray<FPokemonIntentActionSpec>& Specs, EPokemonIntentType Type = EPokemonIntentType::MoveTo);
 	void StartActiveAction();

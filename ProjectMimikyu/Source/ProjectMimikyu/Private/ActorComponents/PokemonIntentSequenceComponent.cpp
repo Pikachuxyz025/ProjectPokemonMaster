@@ -1,7 +1,9 @@
 #include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "ActorComponents/PokemonNavigationComponent.h"
 #include "ActorComponents/PokemonCommandComponent.h"
+#include "ActorComponents/PokemonFieldPresenceComponent.h"
 #include "Characters/Pokemon_Parent.h"
+#include "Characters/TrainerCharacter.h"
 #include "HAL/IConsoleManager.h"
 #include "AbilitySystem/Abilities/PokemonDamageGameplayAbilities.h"
 #include "DataAssets/PokemonMoveDataAsset.h"
@@ -79,6 +81,18 @@ UPokemonIntentSequenceComponent::UPokemonIntentSequenceComponent()
 	PrimaryComponentTick.bCanEverTick = false;
 }
 
+bool UPokemonIntentSequenceComponent::IsHeldMoveCommand(FGuid CommandId) const
+{
+	return HasHeldMove()
+		&& HeldMoveIntentId == CurrentSequence.IntentId
+		&& IsRunningAttackExecutionForCommand(CommandId)
+		&& Command.IsValid()
+		&& Command->IsSequencedCommand(CommandId)
+		&& CanInstallHeldMove(
+			HeldMoveIntentId,
+			Command->GetActiveMove());
+}
+
 bool UPokemonIntentSequenceComponent::IsRunningAttackExecutionForCommand(FGuid CommandId) const
 {
 	if (!CommandId.IsValid() || CurrentSequence.State != EPokemonIntentSequenceState::Running 
@@ -117,6 +131,48 @@ FGuid UPokemonIntentSequenceComponent::SubmitMoveToIntent(const FVector& Destina
 	Spec.Destination = Destination;
 	Spec.bAllowSpecialTraversal = bAllowSpecialTraversal;
 	return SubmitSequence({ Spec });
+}
+
+bool UPokemonIntentSequenceComponent::HasEligibleHeldMoveOwner() const
+{
+	const APokemon_Parent* Pokemon = Cast<APokemon_Parent>(GetOwner());
+
+	const ATrainerCharacter* Trainer = HeldMoveTrainer.Get();
+
+	if (bEndingPlay
+		|| !IsValid(Pokemon)
+		|| !IsValid(Trainer)
+		|| !Pokemon->HasAuthority()
+		|| Pokemon->IsActorBeingDestroyed()
+		|| Trainer->IsActorBeingDestroyed()
+		|| !Pokemon->IsOwnedByTrainer(Trainer)
+		|| Pokemon->IsIncapacitated()
+		|| Pokemon->GetIsDodging())
+	{
+		return false;
+	}
+
+	const auto* Presence = Pokemon->GetFieldPresenceComponent();
+
+	return !Presence || !Presence->IsPreparedForFieldRemoval();
+}
+
+bool UPokemonIntentSequenceComponent::CanInstallHeldMove(FGuid IntentId,const UPokemonMoveDataAsset* Move) const
+{
+	if (!IntentId.IsValid()
+		|| HeldMoveIntentId != IntentId
+		|| !HasEligibleHeldMoveOwner()
+		|| HeldDefense.IsHeld()
+		|| HeldDefenseSustainedToken.IsValid()
+		|| !Command.IsValid()
+		|| !UPokemonCommandComponent::IsSupportedHeldMove(Move))
+	{
+		return false;
+	}
+
+	FName Reason;
+
+	return Command->ResolveMoveAtIndex(HeldMoveIndex, Reason) == Move;
 }
 
 FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget)
@@ -537,6 +593,7 @@ void UPokemonIntentSequenceComponent::HandleCommandResolved(FGuid ExpectedIntent
 
 	switch (Outcome)
 	{
+	case EPokemonAttackExecutionOutcome::Completed:
 	case EPokemonAttackExecutionOutcome::Connected:
 	case EPokemonAttackExecutionOutcome::Missed:
 		ApplyActionResult(EPokemonIntentActionState::Succeeded, Reason, PokemonAttackOutcomeName(Outcome));
