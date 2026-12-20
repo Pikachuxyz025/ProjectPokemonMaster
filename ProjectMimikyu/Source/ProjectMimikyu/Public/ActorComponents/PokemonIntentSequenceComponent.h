@@ -176,7 +176,9 @@ private:
 
 	FGuid SubmitAttackSequence(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget, FGuid HeldIntentId);
 
-	FGuid SubmitSequence(const TArray<FPokemonIntentActionSpec>& Specs, EPokemonIntentType Type = EPokemonIntentType::MoveTo);
+	FGuid SubmitSequence(const TArray<FPokemonIntentActionSpec>& Specs, 
+		EPokemonIntentType Type = EPokemonIntentType::MoveTo,
+		FGuid HeldIntentId = FGuid());
 	void StartActiveAction();
 	void StartCombatApproachAction();
 	void StartNavigateAction();

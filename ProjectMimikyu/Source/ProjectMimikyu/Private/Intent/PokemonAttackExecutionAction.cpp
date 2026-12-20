@@ -2,9 +2,12 @@
 #include "ActorComponents/PokemonCommandComponent.h"
 
 FPokemonTrainerCommandSubmission FPokemonAttackExecutionAction::Reserve(
-	UPokemonCommandComponent* Command, const FPokemonIntentActionSpec& Spec, FGuid IntentId)
+	UPokemonCommandComponent* Command, const FPokemonIntentActionSpec& Spec, FGuid IntentId,bool bHeldMove)
 {
-	if (IsValid(Command)) return Command->ReserveSequencedCommand(Spec.AttackMove, Spec.CommandTarget, IntentId);
+	if (IsValid(Command)) 
+	{
+		return Command->ReserveSequencedCommand(Spec.AttackMove, Spec.CommandTarget, IntentId, bHeldMove);
+	}
 	FPokemonTrainerCommandSubmission Rejected;
 	Rejected.Reason = TEXT("CommandComponentUnavailable");
 	return Rejected;

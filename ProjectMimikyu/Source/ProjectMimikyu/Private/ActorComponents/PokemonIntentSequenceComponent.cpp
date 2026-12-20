@@ -119,9 +119,11 @@ void UPokemonIntentSequenceComponent::BeginPlay()
 void UPokemonIntentSequenceComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
+	RevokeHeldMove(TEXT("OwnerEndPlay"));
 	RevokeHeldDefense(TEXT("OwnerEndPlay"));
 	CancelIntent(CurrentSequence.IntentId, TEXT("OwnerEndPlay"));
 	UnbindExecutor();
+	HeldMoveActivation = 0;
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -191,11 +193,6 @@ void UPokemonIntentSequenceComponent::ForgetHeldMove(FGuid IntentId)
 
 FGuid UPokemonIntentSequenceComponent::SubmitAttackSequence(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget, FGuid HeldIntentId)
 {
-	return FGuid();
-}
-
-FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget)
-{
 	if (!Command.IsValid())
 	{
 		return FGuid();
@@ -205,13 +202,22 @@ FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const
 
 	UPokemonMoveDataAsset* Move = Command->ResolveMoveAtIndex(MoveIndex, Reason);
 
-	if (!Move)
+	const UPokemonDamageGameplayAbilities* MoveCDO = Move && Move->Ability ?
+		Cast<UPokemonDamageGameplayAbilities>(Move->Ability->GetDefaultObject()) :
+		nullptr;
+
+	const bool bHeldMove = HeldIntentId.IsValid();
+
+	if (!MoveCDO || (bHeldMove && !CanInstallHeldMove(HeldIntentId, Move)))
 	{
 		return FGuid();
 	}
 
 	FName ExecutionPlanReason;
-	const FPokemonAttackExecutionPlan ExecutionPlan = ResolveAttackExecutionPlan(Move, CommandTarget, ExecutionPlanReason);
+	const FPokemonAttackExecutionPlan ExecutionPlan = ResolveAttackExecutionPlan(
+		Move,
+		CommandTarget,
+		ExecutionPlanReason);
 
 	FPokemonIntentActionSpec ApproachSpec;
 
@@ -221,8 +227,6 @@ FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const
 	ApproachSpec.ExecutionPlan = ExecutionPlan;
 	ApproachSpec.CommandTarget = CommandTarget;
 
-	const UPokemonDamageGameplayAbilities* MoveCDO = Cast<UPokemonDamageGameplayAbilities>(Move->Ability->GetDefaultObject());
-
 	FPokemonIntentActionSpec ExecutionSpec;
 
 	ExecutionSpec.Type = EPokemonIntentActionType::AttackExecution;
@@ -231,32 +235,26 @@ FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const
 	ExecutionSpec.ExecutionPlan = ExecutionPlan;
 	ExecutionSpec.CommandTarget = CommandTarget;
 
-	
-	UE_LOG(LogTemp, Display, TEXT(
-		"[AttackExecutionPlan] "
-		"Move=%s | "
-		"TargetType=%s | "
-		"MotionPolicy=%s | "
-		"ResolvedMotion=%s | "
-		"AirborneTiming=%s | "
-		"ExecutionLeadTime=%.3f | "
-		"LeadTimeSource=%s | "
-		"Reason=%s"
-	),
-		*GetNameSafe(Move),
-		*StaticEnum<EPokemonCommandTargetType>()->GetNameStringByValue(static_cast<int64>(CommandTarget.TargetType)),
-		*StaticEnum<EPokemonExecutionMotionPolicy>()->GetNameStringByValue(static_cast<int64>(ExecutionPlan.MotionPolicy)),
-		*StaticEnum<EPokemonResolvedExecutionMotion>()->GetNameStringByValue(static_cast<int64>(ExecutionPlan.ResolvedMotion)),
-		*StaticEnum<EPokemonAirborneExecutionTiming>()->GetNameStringByValue(static_cast<int64>(ExecutionPlan.AirborneExecutionProfile.Timing)),
-		ExecutionPlan.AirborneExecutionProfile.ExecutionLeadTime,
-		MoveCDO->bUseFallbackMoveTimingForExecutionLeadTime ? TEXT("MoveTiming.Anticipation") : TEXT("AirborneProfile"),
-		*ExecutionPlanReason.ToString()
-	);
-	return SubmitSequence({ ApproachSpec,ExecutionSpec }, EPokemonIntentType::Attack);
+	MoveCDO->bUseFallbackMoveTimingForExecutionLeadTime ? TEXT("MoveTiming.Anticipation":TEXT("AirborneProfile"),
+		*ExecutionPlanReason.ToString());
+
+	if (bHeldMove && !UPokemonCommandComponent::IsSupportedSequencedMove(Move))
+	{
+		// The held projectile owns an execution action only. Its ability owns any authored motion.
+		return SubmitSequence({ ExecutionSpec }, EPokemonIntentType::Attack, HeldIntentId);
+	}
+
+	return SubmitSequence({ ApproachSpec,ExecutionSpec }, EPokemonIntentType::Attack, HeldIntentId);
 }
 
-FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonIntentActionSpec>& Specs, EPokemonIntentType Type)
+FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget)
 {
+	return SubmitAttackSequence(MoveIndex, CommandTarget, FGuid());
+}
+
+FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonIntentActionSpec>& Specs, EPokemonIntentType Type,FGuid HeldIntentId)
+{
+	const bool bHeldMove = HeldIntentId.IsValid();
 	const APokemon_Parent* Pokemon = Cast<APokemon_Parent>(GetOwner());
 
 	if (bEndingPlay || !Pokemon || !Pokemon->HasAuthority() || !Pokemon->CanAct() || Specs.IsEmpty()
@@ -284,7 +282,9 @@ FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonInten
 
 		if (Spec.Type == EPokemonIntentActionType::AttackExecution || Spec.Type == EPokemonIntentActionType::CombatApproach)
 		{
-			const FName Rejection = Command.IsValid() ? Command->ValidateSequencedCommand(Spec.AttackMove, Spec.CommandTarget, ReplaceableCommandId) : FName(TEXT("CommandComponentUnavailable"));
+			const FName Rejection = Command.IsValid() ?
+				Command->ValidateSequencedCommand(Spec.AttackMove, Spec.CommandTarget, ReplaceableCommandId, bHeldMove) :
+				FName(TEXT("CommandComponentUnavailable"));
 			
 			if (!Rejection.IsNone())
 			{
@@ -305,9 +305,16 @@ FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonInten
 		}
 	}
 
+	// CancelIntent and its observers may have released this press, changed ownership,
+	// changed the slot, or submitted a replacement intent.
+	if (bHeldMove && (!CanInstallHeldMove(HeldIntentId, Specs[0].AttackMove) || !Pokemon->CanAct()))
+	{
+		return FGuid();
+	}
+
 	++IntentMutationSerial;
 	CurrentSequence = FPokemonIntentSequence();
-	CurrentSequence.IntentId = FGuid::NewGuid();
+	CurrentSequence.IntentId = bHeldMove ? HeldIntentId : FGuid::NewGuid();
 	CurrentSequence.Type = Type;
 	CurrentSequence.State = EPokemonIntentSequenceState::Running;
 	CurrentSequence.ActiveActionIndex = 0;
@@ -334,19 +341,39 @@ FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonInten
 		{
 			ApplyActionResult(EPokemonIntentActionState::Failed, TEXT("AttackExecutionActionMissing"), TEXT("ActivationFailed"));
 
-			return SubmittedIntentId;
+			return bHeldMove ? FGuid() : SubmittedIntentId;
 		}
+		 
+		const FPokemonTrainerCommandSubmission Submission = FPokemonAttackExecutionAction::Reserve(Command.Get(),
+			*ExecutionSpec, SubmittedIntentId, bHeldMove);
 
-
-		const FPokemonTrainerCommandSubmission Submission = FPokemonAttackExecutionAction::Reserve(Command.Get(), *ExecutionSpec, CurrentSequence.IntentId);
+		// A release or replacement may have run before this call return.
+		if(CurrentSequence.IntentId!=SubmittedIntentId
+			|| CurrentSequence.State!=EPokemonIntentSequenceState::Running
+			||(bHeldMove&&!CanInstallHeldMove(HeldIntentId,ExecutionSpec->AttackMove)))
+		{
+			if (Submission.IsAccepted())
+			{
+				FPokemonAttackExecutionAction::Cancel(Command.Get(), Submission.CommandId, TEXT("ReservationRetired"));
+			}
+			CancelIntent(SubmittedIntentId, TEXT("ReservationRetired"));
+			return FGuid();
+		}
 
 		if (!Submission.IsAccepted())
 		{
 			ApplyActionResult(EPokemonIntentActionState::Failed, Submission.Reason, TEXT("ActivationFailed"));
-			return SubmittedIntentId;
+			return bHeldMove ? FGuid() : SubmittedIntentId;
 		}
 
 		CurrentSequence.AttackCommandId = Submission.CommandId;
+
+		if (bHeldMove)
+		{
+			UE_LOG(LogTemp, Verbose, TEXT("[MoveInput] Reserved Pokemon=%s Slot=%d Activation=%lld Intent=%s Command=%s"),
+				+*GetNameSafe(GetOwner()), HeldMoveIndex, HeldMoveActivation,
+				+*SubmittedIntentId.ToString(), *Submission.CommandId.ToString());
+		}
 	}
 
 	LogEvent(TEXT("Parent"));
