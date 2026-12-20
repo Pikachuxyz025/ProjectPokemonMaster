@@ -41,6 +41,19 @@ public:
 
 	FPokemonIntentResolvedSignature OnIntentResolved;
 
+	bool SubmitHeldMove(ATrainerCharacter* Trainer,
+		int32 MoveIndex,
+		int64 Activation,
+		const FPokemonCommandTarget& Target);
+
+	void ReleaseHeldMove(ATrainerCharacter* Trainer,
+		int32 MoveIndex,
+		int64 Activation,
+		FName Reason);
+
+	void RevokeHeldMove(FName Reason,
+		const ATrainerCharacter* ExpectedTrainer = nullptr);
+
 	bool HasHeldMove() const
 	{
 		return HeldMoveIntentId.IsValid();
@@ -159,6 +172,9 @@ private:
 	bool HasEligibleHeldMoveOwner() const;
 
 	bool CanInstallHeldMove(FGuid IntentId, const UPokemonMoveDataAsset* Move) const;
+	void ForgetHeldMove(FGuid IntentId);
+
+	FGuid SubmitAttackSequence(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget, FGuid HeldIntentId);
 
 	FGuid SubmitSequence(const TArray<FPokemonIntentActionSpec>& Specs, EPokemonIntentType Type = EPokemonIntentType::MoveTo);
 	void StartActiveAction();

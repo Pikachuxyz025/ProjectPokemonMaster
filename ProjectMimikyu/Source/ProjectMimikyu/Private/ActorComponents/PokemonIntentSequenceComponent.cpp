@@ -145,6 +145,7 @@ bool UPokemonIntentSequenceComponent::HasEligibleHeldMoveOwner() const
 		|| !Pokemon->HasAuthority()
 		|| Pokemon->IsActorBeingDestroyed()
 		|| Trainer->IsActorBeingDestroyed()
+		|| Trainer->GetCurrentPokemon() != Pokemon
 		|| !Pokemon->IsOwnedByTrainer(Trainer)
 		|| Pokemon->IsIncapacitated()
 		|| Pokemon->GetIsDodging())
@@ -173,6 +174,24 @@ bool UPokemonIntentSequenceComponent::CanInstallHeldMove(FGuid IntentId,const UP
 	FName Reason;
 
 	return Command->ResolveMoveAtIndex(HeldMoveIndex, Reason) == Move;
+}
+
+void UPokemonIntentSequenceComponent::ForgetHeldMove(FGuid IntentId)
+{
+	if (!IntentId.IsValid() || HeldMoveIntentId != IntentId)
+	{
+		return;
+	}
+
+	HeldMoveIntentId.Invalidate();
+	HeldMoveTrainer.Reset();
+	HeldMoveIndex = INDEX_NONE;
+	HeldMoveActivation = 0;
+}
+
+FGuid UPokemonIntentSequenceComponent::SubmitAttackSequence(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget, FGuid HeldIntentId)
+{
+	return FGuid();
 }
 
 FGuid UPokemonIntentSequenceComponent::SubmitAttackIntent(int32 MoveIndex, const FPokemonCommandTarget& CommandTarget)
@@ -375,6 +394,66 @@ bool UPokemonIntentSequenceComponent::CancelIntent(FGuid OwnedIntentId, FName Re
 
 	OnIntentResolved.Broadcast(ResolvedSequence);
 	return true;
+}
+
+bool UPokemonIntentSequenceComponent::SubmitHeldMove(ATrainerCharacter* Trainer, int32 MoveIndex, int64 Activation, const FPokemonCommandTarget& Target)
+{
+	if (!GetOwner()
+		|| !GetOwner()->HasAuthority()
+		|| HasHeldMove()
+		|| !IsValid(Trainer)
+		|| Activation <= 0
+		|| MoveIndex < 0
+		|| bEndingPlay
+		|| !Command.IsValid()
+		|| HeldDefense.IsHeld()
+		|| HeldDefenseSustainedToken.IsValid())
+	{
+		return false;
+	}
+
+	const FGuid IntentId = FGuid::NewGuid();
+
+	HeldMoveIntentId = IntentId;
+	HeldMoveTrainer = Trainer;
+	HeldMoveIndex = MoveIndex;
+	HeldMoveActivation = Activation;
+
+	const FGuid Submitted = SubmitAttackSequence(MoveIndex, Target, IntentId);
+
+	if (!Submitted.IsValid())
+	{
+		ForgetHeldMove(IntentId);
+		return false;
+	}
+
+	return true;
+}
+
+void UPokemonIntentSequenceComponent::ReleaseHeldMove(ATrainerCharacter* Trainer, int32 MoveIndex, int64 Activation, FName Reason)
+{
+	if (IsValid(Trainer)
+		&& HeldMoveTrainer.Get() == Trainer
+		&& HeldMoveIndex == MoveIndex
+		&& HeldMoveActivation == Activation)
+	{
+		RevokeHeldMove(Reason, Trainer);
+	}
+}
+
+void UPokemonIntentSequenceComponent::RevokeHeldMove(FName Reason, const ATrainerCharacter* ExpectedTrainer)
+{
+	if (!GetOwner()
+		|| !GetOwner()->HasAuthority()
+		|| !HasHeldMove()
+		|| (ExpectedTrainer && HeldMoveTrainer.Get() != ExpectedTrainer))
+	{
+		return;
+	}
+
+	const FGuid IntentId = HeldMoveIntentId;
+	ForgetHeldMove(IntentId);
+	CancelIntent(IntentId, Reason);
 }
 
 void UPokemonIntentSequenceComponent::StartActiveAction()
