@@ -133,7 +133,7 @@ bool UPokemonIntentSequenceComponent::ValidateHeldDefenseBinding(FName& OutReaso
 		|| Pokemon != GetOwner() || !Pokemon->HasAuthority()
 		|| !IsHeldDefensePrototypeEnabled() || !HasCurrentTrainer(Pokemon, HeldDefense.Trainer)
 		|| IsBeingRemoved(*Pokemon) || Pokemon->IsIncapacitated()
-		|| !Command.IsValid() || Command->IsCommandActive())
+		|| HasHeldMove() || !Command.IsValid() || Command->IsCommandActive())
 	{
 		OutReason = TEXT("OwnerUnavailable");
 		return false;
@@ -240,7 +240,7 @@ bool UPokemonIntentSequenceComponent::BeginHeldDefense(AActor* Trainer, int32 Ac
 
 	bHeldDefenseChargingRequested = IsHeldDefenseStaminaPrototypeEnabled();
 
-	if (!Command.IsValid() || Command->IsCommandActive() || !Pokemon->CanAct() || IsBeingRemoved(*Pokemon))
+	if (HasHeldMove()||!Command.IsValid() || Command->IsCommandActive() || !Pokemon->CanAct() || IsBeingRemoved(*Pokemon))
 	{
 		OutReason = TEXT("OwnerUnavailable");
 	}
@@ -268,13 +268,13 @@ bool UPokemonIntentSequenceComponent::BeginHeldDefense(AActor* Trainer, int32 Ac
 	// Only a fresh eligible press can clear the recovery requirement.
 	// A press made while airborne or below threshold remains blocked;
 	// Landing or regeneration cannot promote that same press.
-	if(bHeldDefenseChargingRequested&&bHeldDefenseRecoveryRequired)
+	if (bHeldDefenseChargingRequested && bHeldDefenseRecoveryRequired)
 	{
 		float Current = 0.f;
 		float Maximum = 0.f;
 		FName RecoveryBlock = NAME_None;
 
-		if(!HasValidHeldDefenseResourceConfiguration())
+		if (!HasValidHeldDefenseResourceConfiguration())
 		{
 			RecoveryBlock = TEXT("InvalidStaminaConfiguration");
 		}
@@ -282,7 +282,7 @@ bool UPokemonIntentSequenceComponent::BeginHeldDefense(AActor* Trainer, int32 Ac
 		{
 			RecoveryBlock = TEXT("InvalidStaminaValues");
 		}
-		else if(!Suspension.IsNone())
+		else if (!Suspension.IsNone())
 		{
 			RecoveryBlock = TEXT("RecoveryRequiresEligiblePress");
 		}
@@ -294,7 +294,7 @@ bool UPokemonIntentSequenceComponent::BeginHeldDefense(AActor* Trainer, int32 Ac
 		if (!RecoveryBlock.IsNone())
 		{
 			SetHeldDefenseState(EPokemonHeldDefenseState::Blocked, RecoveryBlock);
-			
+
 			OutReason = RecoveryBlock;
 
 			// This is an accepted input binding awaiting release,

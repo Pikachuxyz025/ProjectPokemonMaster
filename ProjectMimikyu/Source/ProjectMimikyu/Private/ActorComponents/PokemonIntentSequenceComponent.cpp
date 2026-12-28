@@ -123,7 +123,6 @@ void UPokemonIntentSequenceComponent::EndPlay(const EEndPlayReason::Type EndPlay
 	RevokeHeldDefense(TEXT("OwnerEndPlay"));
 	CancelIntent(CurrentSequence.IntentId, TEXT("OwnerEndPlay"));
 	UnbindExecutor();
-	HeldMoveActivation = 0;
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -235,8 +234,26 @@ FGuid UPokemonIntentSequenceComponent::SubmitAttackSequence(int32 MoveIndex, con
 	ExecutionSpec.ExecutionPlan = ExecutionPlan;
 	ExecutionSpec.CommandTarget = CommandTarget;
 
-	MoveCDO->bUseFallbackMoveTimingForExecutionLeadTime ? TEXT("MoveTiming.Anticipation":TEXT("AirborneProfile"),
-		*ExecutionPlanReason.ToString());
+	UE_LOG(LogTemp, Display, TEXT(
+		"[AttackExecutionPlan] "
+		"Move=%s | "
+		"TargetType=%s | "
+		"MotionPolicy=%s | "
+		"ResolvedMotion=%s | "
+		"AirborneTiming=%s | "
+		"ExecutionLeadTime=%.3f | "
+		"LeadTimeSource=%s | "
+		"Reason=%s"
+	),
+		*GetNameSafe(Move),
+		*StaticEnum<EPokemonCommandTargetType>()->GetNameStringByValue(static_cast<int64>(CommandTarget.TargetType)),
+		*StaticEnum<EPokemonExecutionMotionPolicy>()->GetNameStringByValue(static_cast<int64>(ExecutionPlan.MotionPolicy)),
+		*StaticEnum<EPokemonResolvedExecutionMotion>()->GetNameStringByValue(static_cast<int64>(ExecutionPlan.ResolvedMotion)),
+		*StaticEnum<EPokemonAirborneExecutionTiming>()->GetNameStringByValue(static_cast<int64>(ExecutionPlan.AirborneExecutionProfile.Timing)),
+		ExecutionPlan.AirborneExecutionProfile.ExecutionLeadTime,
+		MoveCDO->bUseFallbackMoveTimingForExecutionLeadTime ? TEXT("MoveTiming.Anticipation") : TEXT("AirborneProfile"),
+		*ExecutionPlanReason.ToString()
+	);
 
 	if (bHeldMove && !UPokemonCommandComponent::IsSupportedSequencedMove(Move))
 	{
@@ -339,7 +356,8 @@ FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonInten
 
 		if (!ExecutionSpec)
 		{
-			ApplyActionResult(EPokemonIntentActionState::Failed, TEXT("AttackExecutionActionMissing"), TEXT("ActivationFailed"));
+			ApplyActionResult(EPokemonIntentActionState::Failed, TEXT("AttackExecutionActionMissing"),
+				TEXT("ActivationFailed"));
 
 			return bHeldMove ? FGuid() : SubmittedIntentId;
 		}
@@ -348,9 +366,9 @@ FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonInten
 			*ExecutionSpec, SubmittedIntentId, bHeldMove);
 
 		// A release or replacement may have run before this call return.
-		if(CurrentSequence.IntentId!=SubmittedIntentId
-			|| CurrentSequence.State!=EPokemonIntentSequenceState::Running
-			||(bHeldMove&&!CanInstallHeldMove(HeldIntentId,ExecutionSpec->AttackMove)))
+		if (CurrentSequence.IntentId != SubmittedIntentId
+			|| CurrentSequence.State != EPokemonIntentSequenceState::Running
+			|| (bHeldMove && !CanInstallHeldMove(HeldIntentId, ExecutionSpec->AttackMove)))
 		{
 			if (Submission.IsAccepted())
 			{
@@ -371,8 +389,8 @@ FGuid UPokemonIntentSequenceComponent::SubmitSequence(const TArray<FPokemonInten
 		if (bHeldMove)
 		{
 			UE_LOG(LogTemp, Verbose, TEXT("[MoveInput] Reserved Pokemon=%s Slot=%d Activation=%lld Intent=%s Command=%s"),
-				+*GetNameSafe(GetOwner()), HeldMoveIndex, HeldMoveActivation,
-				+*SubmittedIntentId.ToString(), *Submission.CommandId.ToString());
+				*GetNameSafe(GetOwner()), HeldMoveIndex, HeldMoveActivation,
+				*SubmittedIntentId.ToString(), *Submission.CommandId.ToString());
 		}
 	}
 
@@ -392,8 +410,7 @@ bool UPokemonIntentSequenceComponent::CancelIntent(FGuid OwnedIntentId, FName Re
 
 	++IntentMutationSerial;
 
-	// Retire sequence ownership and detach before cancellation can synchronously report.
-	RevokeHeldDefense(Reason.IsNone() ? FName(TEXT("IntentCancelled")) : Reason);
+    // Snapshot and retire before teardown can call observers that install another intent.
 	UnbindExecutor();
 	Reason = Reason.IsNone() ? FName(TEXT("IntentCancelled")) : Reason;
 	FPokemonIntentActionRecord& Action = CurrentSequence.Actions[CurrentSequence.ActiveActionIndex];
@@ -410,13 +427,19 @@ bool UPokemonIntentSequenceComponent::CancelIntent(FGuid OwnedIntentId, FName Re
 	const FGuid OwnedRequestId = Action.ExecutorRequestId;
 	const EPokemonIntentActionType Type = Action.Spec.Type;
 
+	ForgetHeldMove(OwnedIntentId);
 	LogEvent(TEXT("ActionResult"));
 	LogEvent(TEXT("Interrupted"));
+	RevokeHeldDefense(Reason);
 	CancelExecutor(Type, OwnedRequestId, Reason);
 
-	if(CurrentSequence.Type==EPokemonIntentType::Attack&&Type!=EPokemonIntentActionType::AttackExecution&&CurrentSequence.AttackCommandId.IsValid())
+	// During approach, or before the execution action has adapted its executor,
+	// cancellation must also retire the original parent-scoped reservation.
+	if (ResolvedSequence.Type == EPokemonIntentType::Attack &&
+		ResolvedSequence.AttackCommandId.IsValid() &&
+		(Type != EPokemonIntentActionType::AttackExecution || OwnedRequestId != ResolvedSequence.AttackCommandId))
 	{
-		Command->CancelSequencedCommand(CurrentSequence.AttackCommandId, Reason);
+		FPokemonAttackExecutionAction::Cancel(Command.Get(), ResolvedSequence.AttackCommandId, Reason);
 	}
 
 	OnIntentResolved.Broadcast(ResolvedSequence);
@@ -517,7 +540,25 @@ void UPokemonIntentSequenceComponent::StartCombatApproachAction()
 		NavigationResultHandle = Nav->OnNavigationResolved.AddWeakLambda(this,
 			[this, IntentId, ActionId](FGuid RequestId, EPokemonNavigationResolution Result, FName Reason)
 			{
-				HandleNavigationResolved(IntentId, ActionId,EPokemonIntentActionType::CombatApproach, RequestId, Result, Reason);
+				HandleNavigationResolved(IntentId,
+					ActionId,
+					EPokemonIntentActionType::CombatApproach,
+					RequestId, Result, Reason);
+			});
+	}
+
+	if (HeldMoveIntentId == IntentId && Command.IsValid())
+	{
+		// While navigation runs, the reserved command can also end independently.
+		const FGuid ReservedId = CurrentSequence.AttackCommandId;
+		CommandResultHandle = Command->OnTrainerCommandResolved.AddWeakLambda(this,
+			[this, IntentId, ReservedId](FGuid ResolvedId, EPokemonAttackExecutionOutcome, FName Reason)
+			{
+				if (ResolvedId == ReservedId && HeldMoveIntentId == IntentId
+					&& CurrentSequence.IntentId == IntentId && CurrentSequence.AttackCommandId == ReservedId)
+				{
+					RevokeHeldMove(Reason.IsNone() ? FName(TEXT("AttackReservationRetired")) : Reason);
+				}
 			});
 	}
 
@@ -533,7 +574,7 @@ void UPokemonIntentSequenceComponent::StartCombatApproachAction()
 		|| !CurrentSequence.Actions.IsValidIndex(CurrentSequence.ActiveActionIndex)
 		|| CurrentSequence.Actions[CurrentSequence.ActiveActionIndex].ActionId != ActionId)
 	{
-		FPokemonCombatApproachAction::Cancel( Navigation.Get(), Submission.RequestId, TEXT("ParentReplaced"));
+		FPokemonCombatApproachAction::Cancel(Navigation.Get(), Submission.RequestId, TEXT("ParentReplaced"));
 		return;
 	}
 
@@ -541,12 +582,17 @@ void UPokemonIntentSequenceComponent::StartCombatApproachAction()
 
 	if (!Submission.IsAccepted())
 	{
-		Command->CancelSequencedCommand(CurrentSequence.AttackCommandId, Submission.Reason);
-
-		ApplyActionResult(EPokemonIntentActionState::Failed, Submission.Reason);
-
+		UnbindExecutor();
+		FPokemonAttackExecutionAction::Cancel(Command.Get(), CurrentSequence.AttackCommandId, Submission.Reason);
+		if (CurrentSequence.IntentId == IntentId && CurrentSequence.State == EPokemonIntentSequenceState::Running
+			&& CurrentSequence.Actions.IsValidIndex(CurrentSequence.ActiveActionIndex)
+			&& CurrentSequence.Actions[CurrentSequence.ActiveActionIndex].ActionId == ActionId)
+		{
+			ApplyActionResult(EPokemonIntentActionState::Failed, Submission.Reason);
+		}
 		return;
 	}
+
 	Action.ExecutorRequestId = Submission.RequestId;
 
 	Action.State = EPokemonIntentActionState::Running;
@@ -581,6 +627,12 @@ void UPokemonIntentSequenceComponent::StartAttackAction()
 	const FGuid CommandId = CurrentSequence.AttackCommandId;
 
 	UnbindExecutor();
+
+	if (HeldMoveIntentId == IntentId && !CanInstallHeldMove(IntentId, Action.Spec.AttackMove))
+	{
+		RevokeHeldMove(TEXT("HeldMoveNoLongerEligible"));
+		return;
+	}
 
 	if (!Command.IsValid() || !CommandId.IsValid() || !Command->IsSequencedCommand(CommandId))
 	{
@@ -657,30 +709,31 @@ void UPokemonIntentSequenceComponent::HandleNavigationResolved(FGuid ExpectedInt
 		return;
 	}
 
+	if (Result != EPokemonNavigationResolution::Succeeded && ExpectedType == EPokemonIntentActionType::CombatApproach)
+	{
+		// Detach the reservation observation before our own cancellation. An extenal
+		// command listener may submit another intent synchronously.
+		UnbindExecutor();
+		FPokemonAttackExecutionAction::Cancel(Command.Get(), CurrentSequence.AttackCommandId, Reason);
+		if (!OwnsRunningAction(ExpectedIntentId, ExpectedActionId, RequestId, ExpectedType))
+		{
+			return;
+		}
+	}
+
 	switch (Result)
 	{
 	case EPokemonNavigationResolution::Succeeded:
 		ApplyActionResult(EPokemonIntentActionState::Succeeded, Reason);
 		break;
 	case EPokemonNavigationResolution::Failed:
-		
-		if (ExpectedType == EPokemonIntentActionType::CombatApproach)
-		{
-			Command->CancelSequencedCommand(CurrentSequence.AttackCommandId, Reason);
-		}
-
 		ApplyActionResult(EPokemonIntentActionState::Failed, Reason);
 		break;
 	case EPokemonNavigationResolution::Interrupted:
-
-		if (ExpectedType == EPokemonIntentActionType::CombatApproach)
-		{
-			Command->CancelSequencedCommand(CurrentSequence.AttackCommandId, Reason);
-		}
-
 		ApplyActionResult(EPokemonIntentActionState::Interrupted, Reason);
 		break;
 	}
+
 }
 
 bool UPokemonIntentSequenceComponent::OwnsRunningAction(FGuid IntentId, FGuid ActionId, FGuid ExecutorId, EPokemonIntentActionType Type) const
@@ -717,8 +770,19 @@ void UPokemonIntentSequenceComponent::HandleCommandResolved(FGuid ExpectedIntent
 
 void UPokemonIntentSequenceComponent::ApplyActionResult(EPokemonIntentActionState Result, FName Reason, FName Outcome)
 {
-	// Run before advancing the action or notifying synchronous terminal listeners.
+	// Defense release can execute observers. The result belongs to this original action only.
+	const FGuid IntentId = CurrentSequence.IntentId;
+	const FGuid ActionId = CurrentSequence.Actions[CurrentSequence.ActiveActionIndex].ActionId;
+
 	RevokeHeldDefense(Reason.IsNone() ? FName(TEXT("ActionResolved")) : Reason);
+
+	if (CurrentSequence.IntentId != IntentId || CurrentSequence.State != EPokemonIntentSequenceState::Running
+		|| !CurrentSequence.Actions.IsValidIndex(CurrentSequence.ActiveActionIndex)
+		|| CurrentSequence.Actions[CurrentSequence.ActiveActionIndex].ActionId != ActionId)
+	{
+		return;
+	}
+
 	UnbindExecutor();
 	FPokemonIntentActionRecord& Action = CurrentSequence.Actions[CurrentSequence.ActiveActionIndex];
 	Action.State = Result;
@@ -749,6 +813,7 @@ void UPokemonIntentSequenceComponent::ApplyActionResult(EPokemonIntentActionStat
 void UPokemonIntentSequenceComponent::FinishSequence(EPokemonIntentSequenceState Result, FName Reason)
 {
 	++IntentMutationSerial;
+	ForgetHeldMove(CurrentSequence.IntentId);
 	CurrentSequence.State = Result;
 	CurrentSequence.Reason = Reason;
 	LogEvent(Result == EPokemonIntentSequenceState::Succeeded ? TEXT("Complete")
