@@ -17,7 +17,7 @@ class PROJECTMIMIKYU_API UPokemonInputComponent : public UEnhancedInputComponent
 	
 public:
 	template<class UserClass,typename PressedFuncType>
-	void BindAbilityActions(const UPokemonInputConfig* InputConfig, UserClass* Object, PressedFuncType PressedFunc);
+	void BindAbilityActions(const UPokemonInputConfig* InputConfig, UserClass* Object, PressedFuncType PressedFunc, void (UserClass::* EndFunc)(int32, FName) = nullptr);
 
 	template<class UserClass, typename PressedFuncType>
 	void BindDodgeActions(const UPokemonInputConfig* InputConfig, UserClass* Object, PressedFuncType PressedFunc);
@@ -27,18 +27,30 @@ public:
 };
 
 template<class UserClass, typename PressedFuncType>
- void UPokemonInputComponent::BindAbilityActions(const UPokemonInputConfig* InputConfig, UserClass* Object, PressedFuncType PressedFunc)
+ void UPokemonInputComponent::BindAbilityActions(const UPokemonInputConfig* InputConfig, UserClass* Object, PressedFuncType PressedFunc,void (UserClass::*EndFunc)(int32,FName))
  {
 	 check(InputConfig);
 
+	 if (!InputConfig || !Object || !PressedFunc)
+	 {
+		 return;
+	 }
+
 	 for (const FPokemonInputAction& Action : InputConfig->AbilityInputActions)
 	 {
-		 if (Action.InputAction)
+		 if (!Action.InputAction || Action.Index < 0)
 		 {
-			 if (PressedFunc)
-			 {
-				 BindAction(Action.InputAction, ETriggerEvent::Started, Object, PressedFunc, Action.Index);
-			 }
+			 continue;
+		 }
+
+		 BindAction(Action.InputAction, ETriggerEvent::Started, Object, PressedFunc, Action.Index);
+
+		 if (EndFunc)
+		 {
+			 BindAction(Action.InputAction, ETriggerEvent::Completed,
+				 Object, EndFunc, Action.Index, FName(TEXT("Completed")));
+			 BindAction(Action.InputAction, ETriggerEvent::Canceled,
+				 Object, EndFunc, Action.Index, FName(TEXT("Canceled")));
 		 }
 	 }
 }

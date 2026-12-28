@@ -226,16 +226,43 @@ void ATrainerCharacter::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	UpdateTargetingCamera(DeltaTime);
-	if (IsLocallyControlled() && DodgeInput.Revision==1)
+
+	const bool bWatchFocus = bAreMovesSelectable || !MoveInputs.IsEmpty()
+		|| DodgeInput.Revision == 1;
+
+	if (!IsLocallyControlled() || bWatchFocus)
 	{
-		const UGameViewportClient* Client = GetWorld()->GetGameViewport();
-		const FSceneViewport* Viewport = Client ? Client->GetGameViewport() : nullptr;
-		const bool bViewportFocused = Viewport && Viewport->HasFocus();
-		if (bDodgeViewportHadFocus && !bViewportFocused)
-		{
-			ClearDodgeInputs();
-		}
-		bDodgeViewportHadFocus = bViewportFocused;
+		bCommandViewportHadFocus = false;
+		return;
+	}
+
+	const bool bFocused = HasCommandViewportFocus();
+	const bool bLostFocus = bCommandViewportHadFocus && !bFocused;
+	bCommandViewportHadFocus = bFocused;
+
+	if (bLostFocus)
+	{
+		HandleApplicationActivationChanged(false);
+	}
+}
+
+bool ATrainerCharacter::HasCommandViewportFocus() const
+{
+	UWorld* World = GetWorld();
+	const UGameViewportClient* Client = World ? World->GetGameViewport() : nullptr;
+	const FSceneViewport* Viewport = Client ? Client->GetGameViewport() : nullptr;
+	return Viewport && Viewport->HasFocus();
+}
+
+void ATrainerCharacter::BeginWatchingCommandFocus()
+{
+	bCommandViewportHadFocus = bCommandViewportHadFocus || HasCommandViewportFocus();
+
+	if (!ApplicationActivationHandle.IsValid() && FSlateApplication::IsInitialized())
+	{
+		ApplicationActivationHandle = FSlateApplication::Get()
+			.OnApplicationActivationStateChanged()
+			.AddUObject(this, &ThisClass:: HandleApplicationActivationChanged);
 	}
 }
 
@@ -243,12 +270,18 @@ void ATrainerCharacter::HandleApplicationActivationChanged(bool bActive)
 {
 	if (!bActive)
 	{
+		bCommandViewportHadFocus = false;
+		RemovePokemonMoveset();
+		ClearMoveInputs(TEXT("FocusLost"));
 		ClearDodgeInputs();
 	}
 }
 
 void ATrainerCharacter::UnPossessed()
 {
+	RemovePokemonMoveset();
+	ClearMoveInputs(TEXT("Unpossessed"));
+	bCommandViewportHadFocus = false;
 	ClearDodgeInputs();
 	StopTrackingHeldDefense(TEXT("TrainerUnpossessed"));
 	Super::UnPossessed();
@@ -259,6 +292,9 @@ void ATrainerCharacter::OnRep_Controller()
 	Super::OnRep_Controller();
 	if (!IsLocallyControlled())
 	{
+		bAreMovesSelectable = false;
+		bCommandViewportHadFocus = false;
+		ClearMoveInputs(TEXT("ControllerLost"));
 		ClearDodgeInputs();
 		LastHeldDefenseAcknowledgement = {};
 	}
@@ -266,6 +302,9 @@ void ATrainerCharacter::OnRep_Controller()
 
 void ATrainerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bEndingMoveInput = true;
+	bAreMovesSelectable = false;
+	ClearMoveInputs(TEXT("EndPlay"));
 	ClearDodgeInputs();
 	StopTrackingHeldDefense(TEXT("TrainerEndPlay"));
 	if (ApplicationActivationHandle.IsValid() && FSlateApplication::IsInitialized())
@@ -942,14 +981,34 @@ void ATrainerCharacter::CatchPokemon()
 
 void ATrainerCharacter::ShowPokemonMoveset()
 {
-	TrainerController->ShowCurrentPokemonMoveset();
+	ATrainerController* TC = GetTC();
+
+	if (!IsLocallyControlled() || bEndingMoveInput || !IsValid(TC) || bAreMovesSelectable)
+	{
+		return;
+	}
+
 	bAreMovesSelectable = true;
+	BeginWatchingCommandFocus();
+	TC->ShowCurrentPokemonMoveset();
 }
 
 void ATrainerCharacter::RemovePokemonMoveset()
 {
+
+	if(!bAreMovesSelectable)
+	{
+		return;
+	}
+
+	// Closing the menu prevents new selections. An existing slot can still end.
 	bAreMovesSelectable = false;
-	TrainerController->RemoveCurrentPokemonMoveset();
+	ATrainerController* TC = GetTC();
+
+	if(IsValid(TC))
+	{
+		TC->RemoveCurrentPokemonMoveset();
+	}
 }
 
 void ATrainerCharacter::BasicLineTrace(FHitResult& OutHit, const FVector& Start, const FVector& End) const
@@ -1007,7 +1066,7 @@ void ATrainerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 {
 	// Set up action bindings
 	if (UPokemonInputComponent* PokemonInput = Cast<UPokemonInputComponent>(PlayerInputComponent)) {
-		
+
 		// Jumping
 		PokemonInput->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
 		PokemonInput->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
@@ -1025,73 +1084,95 @@ void ATrainerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 		PokemonInput->BindAction(IA_Engage, ETriggerEvent::Completed, this, &ATrainerCharacter::TargetAndEngage);
 		PokemonInput->BindAction(IA_Command, ETriggerEvent::Started, this, &ATrainerCharacter::ShowPokemonMoveset);
 		PokemonInput->BindAction(IA_Command, ETriggerEvent::Completed, this, &ATrainerCharacter::RemovePokemonMoveset);
+		PokemonInput->BindAction(IA_Command, ETriggerEvent::Canceled, this, &ATrainerCharacter::RemovePokemonMoveset);
 		PokemonInput->BindAction(IA_ToggleLockOn, ETriggerEvent::Completed, this, &ATrainerCharacter::Input_ToggleLockOn);
 		PokemonInput->BindAction(IA_Aim, ETriggerEvent::Started, this, &ATrainerCharacter::Input_BeginFocusAim);
 		PokemonInput->BindAction(IA_Aim, ETriggerEvent::Completed, this, &ATrainerCharacter::Input_EndFocusAim);
 		PokemonInput->BindAction(IA_CommandMove, ETriggerEvent::Completed, this, &ATrainerCharacter::CommandPokemonMove);
 
-		PokemonInput->BindAbilityActions(InputConfig, this, &ThisClass::SelectMove);
+		PokemonInput->BindAbilityActions(InputConfig, this, &ThisClass::SelectMove, &ThisClass::EndMoveInput);
 		PokemonInput->BindDodgeActions(InputConfig, this, &ThisClass::CommandDodge);
 
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
 		if (const UInputAction* Action = HeldDodgeAction.LoadSynchronous())
 		{
 			PokemonInput->BindAction(Action, ETriggerEvent::Started, this, &ThisClass::BeginHeldDodgeInput);
-			PokemonInput->BindAction(Action,ETriggerEvent::Completed,this, &ThisClass::EndHeldDodgeInput);
+			PokemonInput->BindAction(Action, ETriggerEvent::Completed, this, &ThisClass::EndHeldDodgeInput);
 			PokemonInput->BindAction(Action, ETriggerEvent::Canceled, this, &ThisClass::EndHeldDodgeInput);
-		}   
+		}
 #endif
 		if (IA_TogglePokemonCombatMode)
 		{
-			PokemonInput->BindAction(IA_TogglePokemonCombatMode, ETriggerEvent::Completed, this, &ATrainerCharacter::TogglePokemonCombatMode);	
+			PokemonInput->BindAction(IA_TogglePokemonCombatMode, ETriggerEvent::Completed, this, &ATrainerCharacter::TogglePokemonCombatMode);
 		}
 	}
 }
 
-//void ATrainerCharacter::UpdateCurrentPokemonHealth()
-//{
-//	OnPokemonHealthUpdated.Broadcast();
-//}
-
 void ATrainerCharacter::SelectMove(int32 MoveIndex)
 {
-	if (!IsLocallyControlled()) return;
-
-	if (!bAreMovesSelectable)
-	{
-		UE_LOG(LogTemp, Display, TEXT("Moves Not Selectable"));
-		return;
-	}
-
-	if (MoveIndex == INDEX_NONE || MoveIndex < 0)
-	{
-		UE_LOG(LogTemp, Display, TEXT("Invalid Move Index"));
-		return;
-	}
-
-	if (!CurrentPokemon)
-	{
-		UE_LOG(LogTemp, Display, TEXT("SelectMove failed: No current Pokemon."));
-		return;
-	}
-
-	if (!CurrentPokemon->CanAct())
-	{
-		UE_LOG(LogTemp, Display,
-			TEXT("SelectMove rejected: Current Pokemon cannot act. Pokemon=%s MoveIndex=%d"),
-			*GetNameSafe(CurrentPokemon),
-			MoveIndex);
-
-		return;
-	}
-
-	UE_LOG(LogTemp, Display, TEXT("Move Selected %d"), MoveIndex);
-	if (!TargetingComponent)
+	if (!IsLocallyControlled() || bEndingMoveInput || !bAreMovesSelectable
+		|| MoveIndex < 0 || MoveInputs.Contains(MoveIndex)
+		|| NextMoveActivation == MAX_int64)
 	{
 		return;
 	}
+
+	APokemon_Parent* const PressedPokemon = CurrentPokemon.Get();
+	if (!IsValid(PressedPokemon) || !IsValid(TargetingComponent.Get()))
+	{
+		return;
+	}
+
+	if (!PressedPokemon->CanAct())
+	{
+		UE_LOG(LogTemp, Display, TEXT(
+			"SelectMove rejected: Current Pokemon cannot act. Pokemon=%s MoveIndex=%d"),
+			*GetNameSafe(PressedPokemon), MoveIndex);
+		return;
+	}
+
 	const FAimData AimData = TargetingComponent->BuildAimData();
+
+	FMoveInput Input;
+	Input.Pokemon = PressedPokemon;
+	Input.Activation = ++NextMoveActivation;
+	MoveInputs.Add(MoveIndex, Input);
+	BeginWatchingCommandFocus();
+
+	UE_LOG(LogTemp, Display,
+		TEXT("[SelectMove | MoveInput] LocalPress Pokemon=%s Slot=%d Activation=%lld"),
+		*GetNameSafe(PressedPokemon), MoveIndex, Input.Activation);
+
+	// Part 4A preserves the current attack route.
 	ServerCallCommand(MoveIndex, AimData);
+}
+
+void ATrainerCharacter::EndMoveInput(int32 MoveIndex, FName Reason)
+{
+	FMoveInput Input;
+	if (!MoveInputs.RemoveAndCopyValue(MoveIndex, Input))
+	{
+		return;
+	}
+
+	UE_LOG(LogTemp, Display,
+		TEXT("[EndMoveInput | MoveInput] LocalEnd Pokemon=%s Slot=%d Activation=%lld Reason=%s MenuOpen=%d"),
+		*GetNameSafe(Input.Pokemon.Get()), MoveIndex, Input.Activation,
+		*Reason.ToString(), bAreMovesSelectable ? 1 : 0);
+}
+
+void ATrainerCharacter::ClearMoveInputs(FName Reason)
+{
+	// Ending an input can eventually call back into this trainer.
+	const TMap<int32, FMoveInput> Snapshot = MoveInputs;
+	for (const TPair<int32, FMoveInput>& Entry : Snapshot)
+	{
+		const FMoveInput* Live = MoveInputs.Find(Entry.Key);
+		if (Live && Live->Activation == Entry.Value.Activation)
+		{
+			EndMoveInput(Entry.Key, Reason);
+		}
+	}
 }
 
 void ATrainerCharacter::Input_ToggleLockOn()
@@ -1134,17 +1215,7 @@ void ATrainerCharacter::BeginHeldDodgeInput()
 	DodgeInput.Activation = ++NextDodgeActivation;
 	DodgeInput.Revision = 1;
 
-	const UGameViewportClient* Client = GetWorld()->GetGameViewport();
-	const FSceneViewport* Viewport = Client ? Client->GetGameViewport() : nullptr;
-
-	bDodgeViewportHadFocus = Viewport && Viewport->HasFocus();
-
-	if (!ApplicationActivationHandle.IsValid() && FSlateApplication::IsInitialized())
-	{
-		ApplicationActivationHandle = FSlateApplication::Get()
-			.OnApplicationActivationStateChanged().AddUObject(this, &ThisClass::HandleApplicationActivationChanged);
-	}
-
+	BeginWatchingCommandFocus();
 	ServerSetDefensiveDodgeHeld(DodgeInput.Pokemon.Get(), DodgeInput.Activation, DodgeInput.Revision, true);
 }
 
@@ -1158,7 +1229,6 @@ void ATrainerCharacter::EndHeldDodgeInput()
 	// Record release before sending: a listen-server acknowledgment
 	// can execute synchronously and clear DodgeInput
 	DodgeInput.Revision = 2;
-	bDodgeViewportHadFocus = false;
 
 	if (IsLocallyControlled() && DodgeInput.Pokemon.IsValid())
 	{

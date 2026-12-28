@@ -120,6 +120,7 @@ protected:
 	void ServerRequestSendOutPokemon_Implementation(int32 SelectedPartyIndex, FVector TraceStart, FVector TraceEnd);
 
 	void SelectMove(int32 MoveIndex);
+	void EndMoveInput(int32 MoveIndex, FName Reason);
 	void ShowPokemonMoveset();
 	void RemovePokemonMoveset();
 	void HandleLockOnLookInput(const FVector2D& LookAxisVector);
@@ -175,6 +176,21 @@ private:
 	void StopTrackingHeldDefense(FName Reason);
 	void ClearDodgeInputs(APokemon_Parent* KeepPokemon = nullptr);
 
+	void ClearMoveInputs(FName Reason);
+	bool HasCommandViewportFocus() const;
+	void BeginWatchingCommandFocus();
+
+	// One Local record for each accepted slot press.
+	struct FMoveInput
+	{
+		TWeakObjectPtr<APokemon_Parent>Pokemon;
+		int64 Activation = 0;
+	};
+
+	TMap<int32, FMoveInput>MoveInputs;
+	int64 NextMoveActivation = 0;
+	bool bEndingMoveInput = false;
+
 	// Physical button edges own this latch. Direction-combo triggers have independent lifetimes.
 	struct FDodgeInput
 	{
@@ -186,7 +202,7 @@ private:
 	FDodgeInput DodgeInput;
 	int32 NextDodgeActivation = 0;
 
-	bool bDodgeViewportHadFocus = false;
+	bool bCommandViewportHadFocus = false;
 
 	FDelegateHandle ApplicationActivationHandle;
 	UPROPERTY(Transient, VisibleInstanceOnly, Category = "Pokemon|Defense|Prototype")
