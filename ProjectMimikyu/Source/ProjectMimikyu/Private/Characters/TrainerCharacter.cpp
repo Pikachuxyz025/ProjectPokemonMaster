@@ -230,7 +230,7 @@ void ATrainerCharacter::Tick(float DeltaTime)
 	const bool bWatchFocus = bAreMovesSelectable || !MoveInputs.IsEmpty()
 		|| DodgeInput.Revision == 1;
 
-	if (!IsLocallyControlled() || bWatchFocus)
+	if (!IsLocallyControlled() || !bWatchFocus)
 	{
 		bCommandViewportHadFocus = false;
 		return;
@@ -1038,8 +1038,7 @@ void ATrainerCharacter::BasicLineTrace(FHitResult& OutHit, const FVector& Start,
 
 ATrainerController* ATrainerCharacter::GetTC()
 {
-	if (!TrainerController)
-		TrainerController = Cast<ATrainerController>(Controller);
+	TrainerController = Cast<ATrainerController>(Controller);
 	return TrainerController;
 }
 
