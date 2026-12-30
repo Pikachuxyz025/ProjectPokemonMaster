@@ -255,7 +255,7 @@ namespace PokemonAttackTests
 			APokemon_Parent* Expected)
 		{
 			UWorld* World = TestWorld.GetTestWorld();
-			UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/ProjectMimikyu.TrainerCharater"));
+			UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/ProjectMimikyu.TrainerCharacter"));
 			if (!Class || !World)
 			{
 				return false;

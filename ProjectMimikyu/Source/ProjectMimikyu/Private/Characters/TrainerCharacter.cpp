@@ -1117,7 +1117,7 @@ void ATrainerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 
 void ATrainerCharacter::SelectMove(int32 MoveIndex)
 {
-	if (!IsLocallyControlled() || bEndingMoveInput || !bAreMovesSelectable
+	if (!IsLocallyControlled() || bEndingMoveInput || bRetiringMoveInput || !bAreMovesSelectable
 		|| MoveIndex < 0 || MoveInputs.Contains(MoveIndex)
 		|| NextMoveActivation == MAX_int64)
 	{
@@ -1354,9 +1354,18 @@ void ATrainerCharacter::ServerCallCommand_Implementation(APokemon_Parent* Expect
 	UPokemonIntentSequenceComponent* Intent = ExpectedPokemon->GetIntentSequenceComponent();
 	if (IsValid(Intent) && Intent->HasHeldMove())
 	{
+		Reject(TEXT("HeldMoveBusy"));
+		return;
+	}
+
+	if (AimData.AimWorldLocation.ContainsNaN()
+		|| (AimData.bHasAimHitResult && (AimData.AimHitResult.ImpactPoint.ContainsNaN()
+			|| AimData.AimHitResult.ImpactNormal.ContainsNaN())))
+	{
 		Reject(TEXT("InvalidAim"));
 		return;
 	}
+
 
 	const FPokemonCommandTarget CommandTarget = ExpectedPokemon->BuildCommandTargetFromAimData(AimData);
 
