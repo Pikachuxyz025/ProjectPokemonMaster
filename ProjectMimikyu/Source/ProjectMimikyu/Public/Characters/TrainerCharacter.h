@@ -145,7 +145,10 @@ private:
 	void ServerRequestSendOutPokemon(int32 SelectedPartyIndex,FVector TraceStart, FVector TraceEnd);
 
 	UFUNCTION(Server, Reliable)
-	void ServerCallCommand(int32 MoveIndex, const FAimData& AimData);
+	void ServerCallCommand(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation, const FAimData& AimData);
+
+	UFUNCTION(Server,Reliable)
+	void ServerEndMoveInput(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation);
 
 	UFUNCTION(Server, Reliable)
 	void ServerAddToCurrentParty(AActor* AddedActor);
@@ -176,7 +179,9 @@ private:
 	void StopTrackingHeldDefense(FName Reason);
 	void ClearDodgeInputs(APokemon_Parent* KeepPokemon = nullptr);
 
-	void ClearMoveInputs(FName Reason);
+	void ClearMoveInputs(FName Reason, APokemon_Parent* KeepPokemon = nullptr);
+	void AssignCurrentPokemon(APokemon_Parent* NewPokemon);
+	void RevokeCurrentHeldMove(FName Reason);
 	bool HasCommandViewportFocus() const;
 	void BeginWatchingCommandFocus();
 
@@ -187,9 +192,13 @@ private:
 		int64 Activation = 0;
 	};
 
-	TMap<int32, FMoveInput>MoveInputs;
+	TMap<int32, FMoveInput> MoveInputs;
 	int64 NextMoveActivation = 0;
 	bool bEndingMoveInput = false;
+	bool bRetiringMoveInput = false;
+
+	// Server bookkeeping only. Survives selection changes and re-possession by the same controller.
+	TMap<TWeakObjectPtr<AController>, int64> LastMovePressByController;
 
 	// Physical button edges own this latch. Direction-combo triggers have independent lifetimes.
 	struct FDodgeInput

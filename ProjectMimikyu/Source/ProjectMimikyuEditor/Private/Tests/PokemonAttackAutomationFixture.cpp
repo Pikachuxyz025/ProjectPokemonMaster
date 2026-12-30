@@ -28,6 +28,13 @@ void UPokemonAttackAutomationAbility::ActivateAbility(FGameplayAbilitySpecHandle
 	const FGameplayAbilityActorInfo* ActorInfo, FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData)
 {
 	Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
+
+	// A release during activation dispatch may have already ended this instance.
+	if(!IsActive())
+	{
+		return;
+	}
+
 	UPokemonAttackAutomationProbe* Probe = ActorInfo->AvatarActor->FindComponentByClass<UPokemonAttackAutomationProbe>();
 
 	if (!Probe) 

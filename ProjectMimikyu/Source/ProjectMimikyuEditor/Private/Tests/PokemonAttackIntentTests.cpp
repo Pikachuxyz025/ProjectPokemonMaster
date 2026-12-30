@@ -3,6 +3,9 @@
 #include "Tests/PokemonAttackAutomationFixture.h"
 #include "Tests/PokemonCompositeMoveAutomationFixture.h"
 #include "Abilities/Tasks/AbilityTask_WaitDelay.h"
+#include "AIController.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UnrealType.h"
 #include "AbilitySystem/PokemonAbilitySystemComponent.h"
 #include "AbilitySystem/PokemonBaseAttributeSet.h"
 #include "ActorComponents/MovesetComponent.h"
@@ -51,17 +54,17 @@ namespace PokemonAttackTests
 		bool Init(FAutomationTestBase& Test, bool bGrant = true, bool bNavigation = false)
 		{
 			TestContext = &Test;
-			if (!PokemonCompositeMoveTests::FFixture::Init(Test)) 
+			if (!PokemonCompositeMoveTests::FFixture::Init(Test))
 			{
 				return false;
 			}
 
 			TestWorld.GetTestWorld()->CreateAISystem();
 
-			GetMutableDefault<UPokemonAttackAutomationAbility>()->MoveActionTag = 
+			GetMutableDefault<UPokemonAttackAutomationAbility>()->MoveActionTag =
 				FGameplayTag::RequestGameplayTag(TEXT("PokemonMoves.MoveAction.Melee"));
 
-			GetMutableDefault<UPokemonRangedAutomationAbility>()->MoveActionTag = 
+			GetMutableDefault<UPokemonRangedAutomationAbility>()->MoveActionTag =
 				FGameplayTag::RequestGameplayTag(TEXT("PokemonMoves.MoveAction.Projectile"));
 
 			Nav->ClearNavigationIntent();
@@ -70,11 +73,11 @@ namespace PokemonAttackTests
 			APokemonAIController* Controller = TestWorld.GetTestWorld()->SpawnActor<APokemonAIController>();
 			UBlackboardData* Data = NewObject<UBlackboardData>(Controller);
 			const auto Key = [Data](FName Name, UBlackboardKeyType* Type)
-			{
-				FBlackboardEntry& Entry = Data->Keys.AddDefaulted_GetRef();
-				Entry.EntryName = Name;
-				Entry.KeyType = Type;
-			};
+				{
+					FBlackboardEntry& Entry = Data->Keys.AddDefaulted_GetRef();
+					Entry.EntryName = Name;
+					Entry.KeyType = Type;
+				};
 
 			Key(TEXT("CurrentMove"), NewObject<UBlackboardKeyType_Object>(Data));
 			Key(TEXT("PokemonActionState"), NewObject<UBlackboardKeyType_GameplayTag>(Data));
@@ -82,7 +85,7 @@ namespace PokemonAttackTests
 			Key(TEXT("SpawnLocationAnchor"), NewObject<UBlackboardKeyType_Vector>(Data));
 			Key(TEXT("PokemonASC"), NewObject<UBlackboardKeyType_Object>(Data));
 
-			if (!Test.TestTrue(TEXT("Real Pokemon Blackboard"), 
+			if (!Test.TestTrue(TEXT("Real Pokemon Blackboard"),
 				Controller->UseBlackboard(Data, Blackboard)))
 			{
 				return false;
@@ -104,7 +107,7 @@ namespace PokemonAttackTests
 
 			Pokemon->GetMovesetComponent()->SetupMoveset({ Move });
 
-			if (bGrant) 
+			if (bGrant)
 			{
 				ASC->AddCharacterAbilities({ Move });
 			}
@@ -113,18 +116,18 @@ namespace PokemonAttackTests
 			Target.TargetLocation = FVector(75.f, 20.f, 2.f);
 
 			CommandHandle = Command->OnTrainerCommandResolved.AddLambda([this](FGuid Id, EPokemonAttackExecutionOutcome Outcome, FName)
-			{
-				++CommandResults;
-				LastCommandOutcome = Outcome;
-				bRetiredAtResult = Command->GetActiveTrainerCommandId() != Id;
-				bTasksEndedAtResult = !Probe->Task.IsValid() || Probe->Task->IsFinished();
-			});
+				{
+					++CommandResults;
+					LastCommandOutcome = Outcome;
+					bRetiredAtResult = Command->GetActiveTrainerCommandId() != Id;
+					bTasksEndedAtResult = !Probe->Task.IsValid() || Probe->Task->IsFinished();
+				});
 
 			IntentHandle = Intent->OnIntentResolved.AddLambda([this](const FPokemonIntentSequence& Result)
-			{
-				++IntentResults;
-				LastResult = Result;
-			});
+				{
+					++IntentResults;
+					LastResult = Result;
+				});
 
 			return Test.TestTrue(TEXT("Fixture can act"), Pokemon->CanAct());
 		}
@@ -136,7 +139,7 @@ namespace PokemonAttackTests
 
 			if (!TestContext->TestTrue(
 				TEXT("Accepted melee has a running approach"),
-				Before.IntentId==ExpectedIntentId
+				Before.IntentId == ExpectedIntentId
 				&& Before.State == EPokemonIntentSequenceState::Running
 				&& Before.Actions.Num() == 2
 				&& Before.ActiveActionIndex == 0
@@ -166,7 +169,7 @@ namespace PokemonAttackTests
 		{
 			const FGuid Id = Intent->SubmitAttackIntent(0, Target);
 
-			if(Id.IsValid()&&!CompleteApproach(Id))
+			if (Id.IsValid() && !CompleteApproach(Id))
 			{
 				return FGuid();
 			}
@@ -176,19 +179,19 @@ namespace PokemonAttackTests
 
 		bool RequireActiveAbility(bool bRequireSequenced = true)
 		{
-			if(!TestContext->TestNotNull(
+			if (!TestContext->TestNotNull(
 				TEXT("Expected attack ability instance"), Probe->Ability.Get()))
 			{
 				return false;
 			}
 
-			if(!TestContext->TestTrue(
+			if (!TestContext->TestTrue(
 				TEXT("Expected active attack ability"), Probe->Ability->IsActive()))
 			{
 				return false;
 			}
-			
-			return !bRequireSequenced||TestContext->TestTrue(
+
+			return !bRequireSequenced || TestContext->TestTrue(
 				TEXT("Ability belongs to the running attack command"),
 				Probe->Ability->GetSequencedCommandId() == Command->GetActiveTrainerCommandId()
 				&& Intent->IsRunningAttackExecutionForCommand(Command->GetActiveTrainerCommandId()));
@@ -212,19 +215,19 @@ namespace PokemonAttackTests
 			{
 				Test.TestEqual(TEXT("Approach action"), LastResult.Actions[0].Spec.Type, EPokemonIntentActionType::CombatApproach);
 				Test.TestEqual(TEXT("Approach succeeded"), LastResult.Actions[0].State, EPokemonIntentActionState::Succeeded);
-				
+
 				const auto& Execution = LastResult.Actions[1];
-					
+
 				Test.TestEqual(TEXT("Execution action"), Execution.Spec.Type,
 					EPokemonIntentActionType::AttackExecution);
-				
+
 				Test.TestEqual(TEXT("Action outcome"), Execution.Outcome, Outcome);
 
 				const auto ActionState = State == EPokemonIntentSequenceState::Succeeded
 					? EPokemonIntentActionState::Succeeded
 					: State == EPokemonIntentSequenceState::Failed
-						? EPokemonIntentActionState::Failed
-						: EPokemonIntentActionState::Interrupted;
+					? EPokemonIntentActionState::Failed
+					: EPokemonIntentActionState::Interrupted;
 
 				Test.TestEqual(TEXT("Action lifecycle"), Execution.State, ActionState);
 			}
@@ -246,30 +249,90 @@ namespace PokemonAttackTests
 			return Defender;
 		}
 
+		APawn* TrainerPawn = nullptr;
+
+		bool DispatchMoveEdge(FVector Aim, int64 Activation, bool bStart, int32 Slot,
+			APokemon_Parent* Expected)
+		{
+			UWorld* World = TestWorld.GetTestWorld();
+			UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/ProjectMimikyu.TrainerCharater"));
+			if (!Class || !World)
+			{
+				return false;
+			}
+			if (!TrainerPawn)
+			{
+				TrainerPawn = World->SpawnActor<APawn>(Class, FVector(-1000.f, 900.f, 200.f), FRotator::ZeroRotator);
+				auto* Controller = World->SpawnActor<AAIController>();
+				auto* Selected = FindFProperty<FObjectProperty>(Class, TEXT("CurrentPokemon"));
+
+				if (!TrainerPawn || !Controller || !Selected)
+				{
+					return false;
+				}
+
+				Controller->Possess(TrainerPawn);
+				if (Controller->GetPawn() != TrainerPawn)
+				{
+					return false;
+				}
+
+				Selected->SetObjectPropertyValue_InContainer(TrainerPawn, Pokemon);
+				Pokemon->SetPokemonTrainer(TrainerPawn);
+			}
+			UFunction* Rpc = Class->FindFunctionByName(bStart ? TEXT("ServerCallCommand") : TEXT("ServerEndMoveInput"));
+			if (!Rpc)
+			{
+				return false;
+			}
+			FStructOnScope Params(Rpc);
+			uint8* Data = Params.GetStructMemory();
+			auto* ActorProp = FindFProperty<FObjectProperty>(Rpc, TEXT("ExpectedPokemon"));
+			auto* SlotProp = FindFProperty<FIntProperty>(Rpc, TEXT("MoveIndex"));
+			auto* IdProp = FindFProperty<FInt64Property>(Rpc, TEXT("Activation"));
+
+			if (!Data || !ActorProp || !SlotProp || !IdProp)
+			{
+				return false;
+			}
+
+			ActorProp->SetObjectPropertyValue_InContainer(Data, Expected ? Expected : Pokemon);
+			SlotProp->SetPropertyValue_InContainer(Data, Slot);
+			IdProp->SetPropertyValue_InContainer(Data, Activation);
+
+			if (bStart)
+			{
+				auto* AimProp = FindFProperty<FStructProperty>(Rpc, TEXT("AimData"));
+
+				// FAimData has no module export. Validate the reflected type without linking StaticStruct()
+				if (!AimProp || !AimProp->Struct || AimProp->Struct->GetFName() != FName(TEXT("AimData"))
+					|| AimProp->Struct->GetStructureSize() != static_cast<int32>(sizeof(FAimData)))
+				{
+					return false;
+				}
+
+				AimProp->ContainerPtrToValuePtr<FAimData>(Data)->AimWorldLocation = Aim;
+			}
+			TrainerPawn->ProcessEvent(Rpc, Data);
+			return true;
+		}
+
+		bool SendMoveEdge(FVector Aim, int64 Activation, bool bStart, int32 Slot = 0,
+			APokemon_Parent* Expected = nullptr)
+		{
+			return TestContext->TestTrue(bStart ? TEXT("Dispatch trainer press") : TEXT("Dispatch trainer end"),
+				DispatchMoveEdge(Aim, Activation, bStart, Slot, Expected));
+		}
+
 		bool TrainerCall(FAutomationTestBase& Test, FVector AimLocation)
 		{
-			// Invoke the actual server RPC through reflection; TrainerCharacter has no
-			// module export, so the editor fixture does not duplicate its routing logic.
-			UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/ProjectMimikyu.TrainerCharacter"));
-
-			if (!Test.TestNotNull(TEXT("Native trainer class"), Class)) 
+			// Both discrete routes must survive an ordinary button-up.
+			if (!SendMoveEdge(AimLocation, 1, true) || !SendMoveEdge(AimLocation, 1, false))
 			{
 				return false;
 			}
-			AActor* Trainer = TestWorld.GetTestWorld()->SpawnActor<AActor>(Class);
-			FObjectProperty* Selected = FindFProperty<FObjectProperty>(Class, TEXT("CurrentPokemon"));
-			UFunction* Call = Class->FindFunctionByName(TEXT("ServerCallCommand"));
 
-			if (!Test.TestNotNull(TEXT("Trainer selection property"), Selected) 
-				|| !Test.TestNotNull(TEXT("Server command RPC"), Call)) 
-			{
-				return false;
-			}
-			Selected->SetObjectPropertyValue_InContainer(Trainer, Pokemon);
-			struct { int32 MoveIndex = 0; FAimData AimData; } Params;
-
-			Params.AimData.AimWorldLocation = AimLocation;
-			Trainer->ProcessEvent(Call, &Params);
+			Test.TestFalse(TEXT("Ordinary move did not open a hold"), Intent->HasHeldMove());
 
 			const FPokemonIntentSequence Sequence = Intent->GetCurrentSequence();
 
@@ -592,8 +655,214 @@ ATTACK_TEST(TrainerRangedStaysLegacy)
 	TestEqual(TEXT("Ranged publishes to legacy BB"), F.Blackboard->GetValueAsObject(TEXT("CurrentMove")), static_cast<UObject*>(F.Move));
 	TestEqual(TEXT("Ranged awaits legacy BT activation"), F.Probe->Activations, 0);
 	TestFalse(TEXT("Ranged creates no parent"), F.Intent->GetCurrentSequence().IntentId.IsValid());
+	const FGuid OriginalId = F.Command->GetActiveTrainerCommandId();
+	const FVector OriginalTarget = F.Command->GetCommandTarget().TargetLocation;
+	if (!TestTrue(TEXT("Legacy command active"), OriginalId.IsValid())) return false;
+	TestEqual(TEXT("Legacy target installed"), OriginalTarget, F.Target.TargetLocation);
+	if (!F.SendMoveEdge(FVector(415.f, 300.f, 2.f), 2, true))return false;
+	TestEqual(TEXT("Busy press leaves the original target intact"), F.Command->GetCommandTarget().TargetLocation, OriginalTarget);
+	TestEqual(TEXT("Busy press preserves original command"), F.Command->GetActiveTrainerCommandId(), OriginalId);
+	F.SendMoveEdge(FVector::ZeroVector, 2, false);
 	F.Command->AttackEnded();
 	TestEqual(TEXT("Ranged has no command result"), F.CommandResults, 0);
+	return true;
+}
+
+ATTACK_TEST(HeldProjectileEdges)
+{
+	FFixture F;
+	if (!F.Init(*this, false))return false;
+	F.Move->Ability = UPokemonRangedAutomationAbility::StaticClass();
+	F.Move->bSupportsHeldCommand = true;
+	F.ASC->AddCharacterAbilities({ F.Move });
+	F.Probe->Mode = EPokemonAttackTestMode::CommitAndHold;
+	const auto PP = [&F]()
+		{
+			const auto* State = F.Pokemon->GetMovesetComponent()->FindRuntimeState(F.Move);
+			return State ? State->CurrentPowerPoints : INDEX_NONE;
+		};
+	const FVector Aim = F.Target.TargetLocation;
+	if (!F.SendMoveEdge(Aim, 10, true) || !F.RequireActiveAbility()) return false;
+	const FGuid A = F.Command->GetActiveTrainerCommandId();
+	TestTrue(TEXT("Held identity is queryable for the live ability"), F.Intent->IsHeldMoveCommand(A));
+	TestEqual(TEXT("Ranged execution alone"), F.Intent->GetCurrentSequence().Actions.Num(), 1);
+	TestNull(TEXT("No BT move published"), F.Blackboard->GetValueAsObject(TEXT("CurrentMove")));
+	TestTrue(TEXT("First commit succeeded"), F.Probe->bCommitSucceeded);
+	TestTrue(TEXT("Repeated commit observes existing debit"), F.Probe->Ability->CommitPokemonMove());
+	F.SendMoveEdge(Aim, 10, true);
+	F.SendMoveEdge(Aim, 11, true);
+	F.SendMoveEdge(Aim, 10, false,1);
+	TestTrue(TEXT("Wrong slot cannot end held move"), F.Intent->IsHeldMoveCommand(A));
+	TestEqual(TEXT("Only one activation while held"), F.Probe->Activations, 1);
+	TestEqual(TEXT("Only one PP for this activation"), PP(), 2);
+	F.SendMoveEdge(Aim, 10, false);
+	F.SendMoveEdge(Aim, 10, false);
+	TestFalse(TEXT("Retired on first release"), F.Intent->HasHeldMove());
+	TestEqual(TEXT("One command end"), F.CommandResults, 1);
+	F.SendMoveEdge(Aim, 11, true);
+	TestFalse(TEXT("Previously rejected press cannot acquire a future command"), F.Intent->HasHeldMove());
+
+	if (!F.SendMoveEdge(Aim, 12, true) || !F.RequireActiveAbility()) return false;
+	const FGuid B = F.Command->GetActiveTrainerCommandId();
+	F.SendMoveEdge(Aim, 10, false);
+	TestTrue(TEXT("Old release preserves new use of same slot"), A != B && F.Intent->IsHeldMoveCommand(B));
+	F.Probe->Ability->Finish();
+	TestFalse(TEXT("Natural GAS end retires authorization"), F.Intent->HasHeldMove());
+	TestEqual(TEXT("Contact-neutral ranged completion"), F.LastCommandOutcome, EPokemonAttackExecutionOutcome::Completed);
+	TestEqual(TEXT("Two committed activations"), PP(), 1);
+	TestEqual(TEXT("No legacy BT end for execution-only projectile"), F.Probe->LegacyEnds, 0);
+	return true;
+}
+
+ATTACK_TEST(HeldReleaseBeforeActivation)
+{
+	FFixture F;
+	if (!F.Init(*this, true, true)) return false;
+	F.Move->bSupportsHeldCommand = true;
+	const FVector Aim = F.Target.TargetLocation;
+	if (!F.SendMoveEdge(Aim, 1, true)) return false;
+	if (!TestTrue(TEXT("Approach reserved"), F.Intent->HasHeldMove() && F.Command->IsCommandActive())) return false;
+	TestEqual(TEXT("GAS has not run"), F.Probe->Activations, 0);
+	F.SendMoveEdge(Aim, 1, false);
+	F.Nav->TickComponent(1.f / 60.f, LEVELTICK_All, nullptr);
+	TestFalse(TEXT("Reservation retired"), F.Command->IsCommandActive());
+	TestFalse(TEXT("Held input retired"), F.Intent->HasHeldMove());
+	TestEqual(TEXT("Late approach cannot activate"), F.Probe->Activations, 0);
+	TestEqual(TEXT("Uncommitted command costs zero"), F.Pokemon->GetMovesetComponent()->FindRuntimeState(F.Move)->CurrentPowerPoints, 3);
+	return true;
+}
+
+ATTACK_TEST(HeldReleaseDuringGasDispatch)
+{
+	FFixture F;
+	if (!F.Init(*this, false)) return false;
+	F.Move->Ability = UPokemonRangedAutomationAbility::StaticClass();
+	F.Move->bSupportsHeldCommand = true;
+	F.ASC->AddCharacterAbilities({ F.Move });
+	F.Probe->Mode = EPokemonAttackTestMode::CommitAndHold;
+	const FDelegateHandle Hook = F.ASC->AbilityActivatedCallbacks.AddLambda([&F](UGameplayAbility*)
+		{
+			F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		});
+	F.SendMoveEdge(F.Target.TargetLocation, 1, true);
+	F.ASC->AbilityActivatedCallbacks.Remove(Hook);
+	TestEqual(TEXT("GAS completed interrupted dispatch"), F.CommandResults, 1);
+	TestEqual(TEXT("One interrupted result"), F.LastCommandOutcome, EPokemonAttackExecutionOutcome::Interrupted);
+	TestFalse(TEXT("No input lease"), F.Intent->HasHeldMove());
+	TestFalse(TEXT("No command stranded"), F.Command->IsCommandActive());
+	TestEqual(TEXT("No Blueprint-side execution"), F.Probe->Activations, 0);
+	TestEqual(TEXT("No PP after pre-activation release"), F.Pokemon->GetMovesetComponent()->FindRuntimeState(F.Move)->CurrentPowerPoints, 3);
+	return true;
+}
+
+ATTACK_TEST(HeldMovePokemonReplacement)
+{
+	FFixture F;
+	if (!F.Init(*this, false)) return false;
+	F.Move->Ability = UPokemonRangedAutomationAbility::StaticClass();
+	F.Move->bSupportsHeldCommand = true;
+	F.ASC->AddCharacterAbilities({ F.Move });
+	const FVector Aim = F.Target.TargetLocation;
+	if (!F.SendMoveEdge(Aim, 1, true) || !F.RequireActiveAbility()) return false;
+
+	auto* Replacement = F.SpawnDefender();
+	if (!TestNotNull(TEXT("Replacement pawn"), Replacement)) return false;
+	Replacement->SetPokemonTrainer(F.TrainerPawn);
+	Replacement->GetMovesetComponent()->SetupMoveset({ F.Move });
+	Replacement->GetPokemonASC()->AddCharacterAbilities({ F.Move });
+	auto* Probe = NewObject<UPokemonAttackAutomationProbe>(Replacement);
+	Replacement->AddInstanceComponent(Probe);
+	Probe->RegisterComponent();
+
+	auto* Rpc = F.TrainerPawn->FindFunction(TEXT("ServerSetPokemon"));
+	if (!TestNotNull(TEXT("Selection RPC"), Rpc)) return false;
+	FStructOnScope Params(Rpc);
+	auto* Lead = FindFProperty<FObjectProperty>(Rpc, TEXT("LeadPokemon"));
+	if (!TestNotNull(TEXT("Selected pawn parameter"), Lead)) return false;
+	Lead->SetObjectPropertyValue_InContainer(Params.GetStructMemory(), Replacement);
+	F.TrainerPawn->ProcessEvent(Rpc, Params.GetStructMemory());
+	TestFalse(TEXT("Old session ended on switch"), F.Intent->HasHeldMove());
+	if (!F.SendMoveEdge(Aim, 2, true, 0, Replacement)) return false;
+	auto* NewIntent = Replacement->GetIntentSequenceComponent();
+	if (!TestTrue(TEXT("New pawn owns a session"), NewIntent->HasHeldMove())) return false;
+	F.SendMoveEdge(Aim, 1, false, 0, F.Pokemon);
+	TestTrue(TEXT("Delayed old-pawn release leaves replacement running"), NewIntent->HasHeldMove());
+	F.SendMoveEdge(Aim, 2, false, 0, Replacement);
+	TestFalse(TEXT("Matching new release ends replacement"), NewIntent->HasHeldMove());
+	return true;
+}
+
+ATTACK_TEST(HeldMoveAdmission)
+{
+	FFixture F;
+	if (!F.Init(*this, false)) return false;
+	F.Move->Ability = UPokemonRangedAutomationAbility::StaticClass();
+	F.Move->bSupportsHeldCommand = true;
+	const FVector Aim = F.Target.TargetLocation;
+	// The slot exists but has no grant. A legacy fallback would publish to CurrentMove.
+	if (!F.SendMoveEdge(Aim, 1, true)) return false;
+	TestFalse(TEXT("Missing grant leaves no hold"), F.Intent->HasHeldMove());
+	TestFalse(TEXT("Missing grant leaves no command"), F.Command->IsCommandActive());
+	TestNull(TEXT("Missing grant never falls back"), F.Blackboard->GetValueAsObject(TEXT("CurrentMove")));
+
+	F.ASC->AddCharacterAbilities({ F.Move });
+	F.SendMoveEdge(Aim, 1, true);
+	F.SendMoveEdge(Aim, 0, true);
+	F.SendMoveEdge(Aim, 2, true, -1);
+	F.SendMoveEdge(Aim, 3, true, 99);
+	if (!TestEqual(TEXT("Replayed and invalid presses cannot start"), F.Probe->Activations, 0)) return false;
+
+	F.Pokemon->SetPokemonTrainer(nullptr);
+	F.SendMoveEdge(Aim, 4, true);
+	F.Pokemon->SetPokemonTrainer(F.TrainerPawn);
+	F.SendMoveEdge(Aim, 4, true);
+	if (!TestEqual(TEXT("Restoring ownership cannot resurrect press 4"), F.Probe->Activations, 0)) return false;
+
+	auto* Other = F.SpawnDefender();
+	if (!TestNotNull(TEXT("Other Pokemon"), Other)) return false;
+	Other->SetPokemonTrainer(F.TrainerPawn);
+	F.SendMoveEdge(Aim, 5, true, 0, Other);
+	F.SendMoveEdge(Aim, 5, true);
+	if (!TestEqual(TEXT("Stale selection cannot redirect to the current Pokemon"), F.Probe->Activations, 0)) return false;
+
+	if (!F.SendMoveEdge(Aim, 6, true) || !F.RequireActiveAbility()) return false;
+	TestEqual(TEXT("Fresh valid press activates once"), F.Probe->Activations, 1);
+	F.SendMoveEdge(Aim, 6, false, 0, Other);
+	TestTrue(TEXT("Matching slot and activation on wrong actor are harmless"), F.Intent->HasHeldMove());
+	F.SendMoveEdge(Aim, 6, false);
+	TestFalse(TEXT("Original actor can end"), F.Intent->HasHeldMove());
+	return true;
+}
+
+ATTACK_TEST(HeldMoveAuthorityExit)
+{
+	for (int32 Case = 0; Case < 5; ++Case)
+	{
+		FFixture F;
+		if (!F.Init(*this, false)) return false;
+		F.Move->Ability = UPokemonRangedAutomationAbility::StaticClass();
+		F.Move->bSupportsHeldCommand = true;
+		F.ASC->AddCharacterAbilities({ F.Move });
+		if (!F.SendMoveEdge(F.Target.TargetLocation, 1, true) || !F.RequireActiveAbility()) return false;
+		switch (Case)
+		{
+		case 0: F.Pokemon->SetPokemonTrainer(nullptr); break;
+		case 1: F.Pokemon->PrepareForFieldRemoval(); break;
+		case 2: F.Probe->Ability->Finish(true); break;
+		case 3: F.TrainerPawn->GetController()->UnPossess(); break;
+		case 4: F.TrainerPawn->Destroy(); break;
+		}
+		TestFalse(TEXT("Retired held input"), F.Intent->HasHeldMove());
+		TestFalse(TEXT("Retired command"), F.Command->IsCommandActive());
+		TestEqual(TEXT("One command result"), F.CommandResults, 1);
+		TestEqual(TEXT("One parent result"), F.IntentResults, 1);
+		TestTrue(TEXT("GAS task gone"), !F.Probe->Task.IsValid() || F.Probe->Task->IsFinished());
+		if (Case == 1)
+		{
+			F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+			TestFalse(TEXT("A departing pawn cannot restart"), F.Intent->HasHeldMove());
+		}
+	}
 	return true;
 }
 

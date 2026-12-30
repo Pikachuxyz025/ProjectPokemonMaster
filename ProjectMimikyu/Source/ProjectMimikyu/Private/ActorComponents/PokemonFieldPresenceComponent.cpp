@@ -44,6 +44,7 @@ void UPokemonFieldPresenceComponent::PrepareForFieldRemoval()
 	if (UPokemonIntentSequenceComponent* Intent = Pokemon->GetIntentSequenceComponent())
 	{
 		Intent->RevokeHeldDefense(TEXT("FieldRemoval"));
+		Intent->RevokeHeldMove(TEXT("FieldRemoval"));
 	}
 
 	StopAIAndBrain(Pokemon);

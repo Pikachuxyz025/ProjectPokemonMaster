@@ -30,6 +30,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pokemon|Command")
 	bool TryCallCommand(int32 MoveIndex);
 
+	// Install the proposed target only when the legacy reservation succeeds.
+	bool TryCallCommandWithTarget(int32 MoveIndex, const FPokemonCommandTarget& Target);
+
 	// Classification is independent of validation. Rejected melee never falls back to BT.
 	static bool IsSupportedSequencedMove(const UPokemonMoveDataAsset* Move);
 

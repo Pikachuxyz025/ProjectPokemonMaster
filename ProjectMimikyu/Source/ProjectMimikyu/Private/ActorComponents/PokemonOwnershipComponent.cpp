@@ -63,6 +63,16 @@ void UPokemonOwnershipComponent::SetPokemonTrainer(AActor* NewTrainer)
 
 	CurrentTrainer = NewTrainer;
 
+	// Cancellation may notify gameplay immediately. The former trainer is already ineligible.
+	if (Pokemon->HasAuthority())
+	{
+		if (UPokemonIntentSequenceComponent* Intent =
+			Pokemon->GetIntentSequenceComponent())
+		{
+			Intent->RevokeHeldMove(TEXT("PokemonOwnershipChanged"));
+		}
+	}
+
 	PokemonStatus = CurrentTrainer ? EPokemonStatus::EPS_PlayerTrainer : EPokemonStatus::EPS_Wild;
 
 	if (CurrentTrainer)

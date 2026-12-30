@@ -10,7 +10,11 @@
 #include "AIControllers/TrainerController.h"
 #include "AIControllers/PokemonAIController.h"
 #include "DataAssets/PokemonDataAsset.h"
+#include "DataAssets/PokemonMoveDataAsset.h"
+#include "AbilitySystem/Abilities/PokemonGameplayAbilities.h"
+#include "Templates/UnrealTemplate.h"
 
+#include "ActorComponents/PokemonFieldPresenceComponent.h"
 #include "ActorComponents/TargetingComponent.h"
 #include "ActorComponents/InventorySystemComponent.h"
 #include "ActorComponents/TrainerQuickSlotComponent.h"
@@ -147,6 +151,7 @@ void ATrainerCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 
 void ATrainerCharacter::OnRep_CurrentPokemon()
 {
+	ClearMoveInputs(TEXT("PokemonChanged"),CurrentPokemon.Get());
 	PokemonASC = nullptr;
 	ClearDodgeInputs(CurrentPokemon);
 	if (LastHeldDefenseAcknowledgement.Pokemon != CurrentPokemon)
@@ -262,7 +267,7 @@ void ATrainerCharacter::BeginWatchingCommandFocus()
 	{
 		ApplicationActivationHandle = FSlateApplication::Get()
 			.OnApplicationActivationStateChanged()
-			.AddUObject(this, &ThisClass:: HandleApplicationActivationChanged);
+			.AddUObject(this, &ThisClass::HandleApplicationActivationChanged);
 	}
 }
 
@@ -279,6 +284,8 @@ void ATrainerCharacter::HandleApplicationActivationChanged(bool bActive)
 
 void ATrainerCharacter::UnPossessed()
 {
+	TGuardValue<bool> Retiring(bRetiringMoveInput, true);
+	RevokeCurrentHeldMove(TEXT("TrainerUnpossessed"));
 	RemovePokemonMoveset();
 	ClearMoveInputs(TEXT("Unpossessed"));
 	bCommandViewportHadFocus = false;
@@ -303,6 +310,7 @@ void ATrainerCharacter::OnRep_Controller()
 void ATrainerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingMoveInput = true;
+	RevokeCurrentHeldMove(TEXT("TrainerEndPlay"));
 	bAreMovesSelectable = false;
 	ClearMoveInputs(TEXT("EndPlay"));
 	ClearDodgeInputs();
@@ -321,22 +329,22 @@ FPokemonInfo ATrainerCharacter::GetCurrentPokemonInfo()
 
 void ATrainerCharacter::SetCurrentPokemon(APokemon_Parent* LeadPokemon)
 {
-	if (CurrentPokemon != LeadPokemon)
-	{
-		ClearDodgeInputs();
-		StopTrackingHeldDefense(TEXT("PokemonChanged"));
-	}
-	CurrentPokemon = LeadPokemon;
+	// The server publishes the selection. A rejected request leaves both peers on the old pawn.
 	ServerSetPokemon(LeadPokemon);
 }
 
 void ATrainerCharacter::ServerSetPokemon_Implementation(APokemon_Parent* LeadPokemon)
 {
-	if (CurrentPokemon != LeadPokemon)
+	if (!HasAuthority() || bEndingMoveInput || bRetiringMoveInput)
 	{
-		StopTrackingHeldDefense(TEXT("PokemonChanged"));
+		return;
 	}
-	CurrentPokemon = LeadPokemon;
+
+	if (LeadPokemon && (!IsValid(LeadPokemon) || !LeadPokemon->IsOwnedByTrainer(this)))
+	{
+		return;
+	}
+	AssignCurrentPokemon(LeadPokemon);
 }
 
 void ATrainerCharacter::ServerBroadcastTarget_Implementation(const FHitResult& CombatHitResult)
@@ -366,15 +374,15 @@ void ATrainerCharacter::ServerRequestCatchPokemon_Implementation(FVector TraceSt
 
 void ATrainerCharacter::ServerRequestReturnCurrentPokemon_Implementation()
 {
-	if(!HasAuthority())
-		{
+	if (!HasAuthority())
+	{
 		return;
 	}
 
 	if (!IsValid(CurrentPokemon))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("ServerRequestReturnCurrentPokemon failed: No current Pokemon to return."));
-		CurrentPokemon = nullptr;
+		AssignCurrentPokemon(nullptr);
 		PokemonASC = nullptr;
 		return;
 	}
@@ -392,7 +400,7 @@ void ATrainerCharacter::ServerRequestReturnCurrentPokemon_Implementation()
 		TPS->PokemonReturned(PokemonToReturn);
 	}
 
-	CurrentPokemon = nullptr;
+	AssignCurrentPokemon(nullptr);
 	PokemonASC = nullptr;
 
 	PokemonToReturn->Return();
@@ -951,7 +959,7 @@ void ATrainerCharacter::HandleCatchPokemon(APokemon_Parent* CaughtPokemon, TSubc
 	// If this was somehow the field pokemon , make sure to clear it out and update the HUD
 	if (CurrentPokemon == CaughtPokemon)
 	{
-		CurrentPokemon = nullptr;
+		AssignCurrentPokemon(nullptr);
 	}
 	HandleReturnedPokemon(CaughtPokemon);
 }
@@ -1038,7 +1046,7 @@ void ATrainerCharacter::BasicLineTrace(FHitResult& OutHit, const FVector& Start,
 
 ATrainerController* ATrainerCharacter::GetTC()
 {
-	TrainerController = Cast<ATrainerController>(Controller);
+	TrainerController = Cast<ATrainerController>(GetController());
 	return TrainerController;
 }
 
@@ -1143,7 +1151,7 @@ void ATrainerCharacter::SelectMove(int32 MoveIndex)
 		*GetNameSafe(PressedPokemon), MoveIndex, Input.Activation);
 
 	// Part 4A preserves the current attack route.
-	ServerCallCommand(MoveIndex, AimData);
+	ServerCallCommand(PressedPokemon,MoveIndex, Input.Activation,AimData);
 }
 
 void ATrainerCharacter::EndMoveInput(int32 MoveIndex, FName Reason)
@@ -1158,18 +1166,63 @@ void ATrainerCharacter::EndMoveInput(int32 MoveIndex, FName Reason)
 		TEXT("[EndMoveInput | MoveInput] LocalEnd Pokemon=%s Slot=%d Activation=%lld Reason=%s MenuOpen=%d"),
 		*GetNameSafe(Input.Pokemon.Get()), MoveIndex, Input.Activation,
 		*Reason.ToString(), bAreMovesSelectable ? 1 : 0);
+
+	// Every latched slot sends an end. Only the server knows which move was installed.
+	if (!bEndingMoveInput && IsLocallyControlled() && Input.Pokemon.IsValid())
+	{
+		ServerEndMoveInput(Input.Pokemon.Get(), MoveIndex, Input.Activation);
+	}
 }
 
-void ATrainerCharacter::ClearMoveInputs(FName Reason)
+void ATrainerCharacter::ClearMoveInputs(FName Reason, APokemon_Parent* KeepPokemon)
 {
 	// Ending an input can eventually call back into this trainer.
 	const TMap<int32, FMoveInput> Snapshot = MoveInputs;
 	for (const TPair<int32, FMoveInput>& Entry : Snapshot)
 	{
 		const FMoveInput* Live = MoveInputs.Find(Entry.Key);
-		if (Live && Live->Activation == Entry.Value.Activation)
+		if (Live && Live->Activation == Entry.Value.Activation
+			&& (!KeepPokemon || Live->Pokemon.Get() != KeepPokemon))
 		{
 			EndMoveInput(Entry.Key, Reason);
+		}
+	}
+}
+
+void ATrainerCharacter::AssignCurrentPokemon(APokemon_Parent* NewPokemon)
+{
+	if (CurrentPokemon == NewPokemon)
+	{
+		return;
+	}
+
+	TGuardValue<bool> Retiring(bRetiringMoveInput, true);
+	const TWeakObjectPtr<APokemon_Parent>Previous(CurrentPokemon.Get());
+	CurrentPokemon = NewPokemon;
+	PokemonASC = nullptr;
+	FName Reason = TEXT("PokemonChanged");
+
+	// Publish the new selection before cancellation can call back into gameplay.
+	if (HasAuthority() && Previous.IsValid())
+	{
+		if (UPokemonIntentSequenceComponent* Intent = Previous->GetIntentSequenceComponent())
+		{
+			Intent->RevokeHeldMove(Reason, this);
+		}
+	}
+
+	ClearMoveInputs(Reason, CurrentPokemon.Get());
+	ClearDodgeInputs(CurrentPokemon.Get());
+	StopTrackingHeldDefense(Reason);
+}
+
+void ATrainerCharacter::RevokeCurrentHeldMove(FName Reason)
+{
+	if (HasAuthority() && IsValid(CurrentPokemon.Get()))
+	{
+		if (UPokemonIntentSequenceComponent* Intent = CurrentPokemon->GetIntentSequenceComponent())
+		{
+			Intent->RevokeHeldMove(Reason, this);
 		}
 	}
 }
@@ -1239,31 +1292,78 @@ void ATrainerCharacter::EndHeldDodgeInput()
 	}
 }
 
-void ATrainerCharacter::ServerCallCommand_Implementation(int32 MoveIndex, const FAimData& AimData)
+void ATrainerCharacter::ServerCallCommand_Implementation(APokemon_Parent* ExpectedPokemon,
+	int32 MoveIndex, int64 Activation,const FAimData& AimData)
 {
-	if (!CurrentPokemon)
+
+	AController* const OwningController = GetController();
+	if (!HasAuthority() || bEndingMoveInput || IsActorBeingDestroyed()
+		|| !IsValid(OwningController) || OwningController->GetPawn() != this || Activation <= 0)
 	{
-		UE_LOG(LogTemp, Display, TEXT("ServerCallCommand failed: No current Pokemon."));
 		return;
 	}
 
-	if (MoveIndex == INDEX_NONE || MoveIndex < 0)
+	const auto Reject = [MoveIndex, Activation](const TCHAR* Why)
+		{
+			UE_LOG(LogTemp, Display, TEXT("[MoveInput] ServerReject Slot=%d Activation=%lld Reason=%s"),
+				MoveIndex, Activation, Why);
+		};
+
+
+	for(auto It=LastMovePressByController.CreateIterator();It;++It)
+	{if(!It.Key().IsValid())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("ServerCallCommand failed: Invalid move index."));
+		It.RemoveCurrent();
+	}
+	}
+	int64& LastPress = LastMovePressByController.FindOrAdd(TWeakObjectPtr<AController>(OwningController));
+	if (Activation <= LastPress)
+	{
+		Reject(TEXT("StalePress"));
+		return;
+	}
+	// Consume even a rejected press. Replaying it after the situation changes must do nothing.
+	LastPress = Activation;
+
+	UE_LOG(LogTemp, Display, TEXT("[ServerCallCommand | MoveInput] ServerPress Pokemon=%s Slot=%d Activation=%lld"),
+		*GetNameSafe(ExpectedPokemon), MoveIndex, Activation);
+
+	if (bRetiringMoveInput || !IsValid(ExpectedPokemon) || ExpectedPokemon != CurrentPokemon.Get()
+		|| ExpectedPokemon->IsActorBeingDestroyed() || !ExpectedPokemon->IsOwnedByTrainer(this))
+	{
+		Reject(TEXT("IneligibleSelection"));
+		return;
+	}
+	const auto* Presence = ExpectedPokemon->GetFieldPresenceComponent();
+	if((Presence&&Presence->IsPreparedForFieldRemoval())||!ExpectedPokemon->CanAct())
+	{
+		Reject(TEXT("PokemonUnavailable"));
 		return;
 	}
 
-	if (!CurrentPokemon->CanAct())
-	{
-		UE_LOG(LogTemp, Display,
-			TEXT("ServerCallCommand rejected: Current Pokemon cannot act. Pokemon=%s MoveIndex=%d"),
-			*GetNameSafe(CurrentPokemon),
-			MoveIndex);
+	UPokemonCommandComponent* Command = ExpectedPokemon->GetCommandComponent();
+	FName Reason;
+	UPokemonMoveDataAsset* Move = IsValid(Command) ? Command->ResolveMoveAtIndex(MoveIndex, Reason) : nullptr;
 
+	if(!IsValid(Move)||!Move->Ability)
+	{
+		Reject(Reason.IsNone() ? TEXT("MoveUnavailable") : *Reason.ToString());
 		return;
 	}
 
-	const FPokemonCommandTarget CommandTarget = CurrentPokemon->BuildCommandTargetFromAimData(AimData);
+	UPokemonIntentSequenceComponent* Intent = ExpectedPokemon->GetIntentSequenceComponent();
+	if (IsValid(Intent) && Intent->HasHeldMove())
+	{
+		Reject(TEXT("InvalidAim"));
+		return;
+	}
+
+	const FPokemonCommandTarget CommandTarget = ExpectedPokemon->BuildCommandTargetFromAimData(AimData);
+
+	const bool bSequencedMelee = !Move->bSupportsHeldCommand
+		&&UPokemonCommandComponent::IsSupportedSequencedMove(Move);
+	const TCHAR* const Route = Move->bSupportsHeldCommand ? TEXT("Held") :
+		(bSequencedMelee ? TEXT("Melee") : TEXT("Legacy"));
 
 	const bool bRawHit =
 		CommandTarget.bHasHitResult &&
@@ -1280,7 +1380,7 @@ void ATrainerCharacter::ServerCallCommand_Implementation(int32 MoveIndex, const 
 		: 0.f;
 
 	UE_LOG(LogTemp, Display, TEXT(
-		"[PokemonAimCommand] Accepted | "
+		"[PokemonAimCommand] Resolved | Activation=%lld | Route=%s | "
 		"Pokemon=%s | "
 		"MoveIndex=%d | "
 		"AimMode=%d | "
@@ -1298,7 +1398,8 @@ void ATrainerCharacter::ServerCallCommand_Implementation(int32 MoveIndex, const 
 		"TraceStart=%s | "
 		"TraceEnd=%s"
 	),
-		*GetNameSafe(CurrentPokemon),
+		Activation, Route,
+		*GetNameSafe(ExpectedPokemon),
 		MoveIndex,
 		static_cast<int32>(AimData.AimMode),
 		static_cast<int32>(
@@ -1328,21 +1429,45 @@ void ATrainerCharacter::ServerCallCommand_Implementation(int32 MoveIndex, const 
 		*RawHit.TraceEnd.ToString()
 	);
 
-	UPokemonCommandComponent* Command = CurrentPokemon->GetCommandComponent();
-	FName Rejection;
-	UPokemonMoveDataAsset* Move = Command ? Command->ResolveMoveAtIndex(MoveIndex, Rejection) : nullptr;
 
-	if (UPokemonCommandComponent::IsSupportedSequencedMove(Move))
+	// Each route owns its rejection. An opted-in move can never fall through to the BT.
+	if (Move->bSupportsHeldCommand)
 	{
-		if (UPokemonIntentSequenceComponent* Intent = CurrentPokemon->GetIntentSequenceComponent())
+		if (!IsValid(Intent) || !Intent->SubmitHeldMove(this, MoveIndex, Activation, CommandTarget))
 		{
-			Intent->SubmitAttackIntent(MoveIndex, CommandTarget);
+			Reject(TEXT("HeldSubmissionFailed"));
 		}
-		return; // Supported melee rejection must never fall through to legacy execution.
+		return;
+	}
+	if (bSequencedMelee)
+	{
+		if(!IsValid(Intent)||!Intent->SubmitAttackIntent(MoveIndex,CommandTarget).IsValid())
+		{
+			Reject(TEXT("MeleeSubmissionFailed"));
+		}
+		return;
+	}
+	if (!Command->TryCallCommandWithTarget(MoveIndex, CommandTarget))
+	{
+		Reject(TEXT("LegacyReservationFailed"));
+	}
+}
+ 
+void ATrainerCharacter::ServerEndMoveInput_Implementation(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation)
+{
+	if (!HasAuthority() || !IsValid(ExpectedPokemon) || MoveIndex < 0 || Activation <= 0)
+	{
+		return;
 	}
 
-	CurrentPokemon->SetCommandTarget(CommandTarget);
-	CurrentPokemon->CallCommand(MoveIndex);
+	UE_LOG(LogTemp, Display, TEXT("[MoveInput] ServerEnd Pokemon=%s Slot=%d Activation=%lld"),
+		*GetNameSafe(ExpectedPokemon), MoveIndex, Activation);
+
+	// A newer rejected press can coexist with an older live hold. Match the live record.
+	if (UPokemonIntentSequenceComponent* Intent = ExpectedPokemon->GetIntentSequenceComponent())
+	{
+		Intent->ReleaseHeldMove(this, MoveIndex, Activation, TEXT("InputEnded"));
+	}
 }
 
 void ATrainerCharacter::CommandDodge(FGameplayTag GameplayTag)
@@ -1390,7 +1515,7 @@ void ATrainerCharacter::UpdatePokemonInfoInParty_Implementation(APokemon_Parent*
 
 #pragma region Come On Out
 
-void ATrainerCharacter::ThrowThrowableProjectile(TSubclassOf<AProjectile> ProjectileClass, const FAimData& AimData,const FPokeballThrowRequest& ThrowRequest)
+void ATrainerCharacter::ThrowThrowableProjectile(TSubclassOf<AProjectile> ProjectileClass, const FAimData& AimData, const FPokeballThrowRequest& ThrowRequest)
 {
 	if (!ProjectileClass || !TargetingComponent)
 	{
@@ -1404,7 +1529,7 @@ void ATrainerCharacter::ThrowThrowableProjectile(TSubclassOf<AProjectile> Projec
 		return;
 	}
 
-	const FVector SpawnLocation =GetActorLocation()+ GetActorForwardVector() * PokeballSpawnForwardOffset+ FVector::UpVector * PokeballSpawnUpOffset;
+	const FVector SpawnLocation = GetActorLocation() + GetActorForwardVector() * PokeballSpawnForwardOffset + FVector::UpVector * PokeballSpawnUpOffset;
 
 	FVector LaunchVelocity;
 
@@ -1464,7 +1589,7 @@ void ATrainerCharacter::ThrowThrowableProjectile(TSubclassOf<AProjectile> Projec
 	{
 		if (!Pokeball)
 		{
-			UE_LOG(LogTemp, Error,TEXT("[PokemonField] Summon failed: Projectile is not an APokeBall."));
+			UE_LOG(LogTemp, Error, TEXT("[PokemonField] Summon failed: Projectile is not an APokeBall."));
 
 			Projectile->Destroy();
 			ResetPokemonFieldTransition(TEXT("Summon projectile is not an APokeBall"));
@@ -1472,7 +1597,7 @@ void ATrainerCharacter::ThrowThrowableProjectile(TSubclassOf<AProjectile> Projec
 			return;
 		}
 
-		Pokeball->InitializeForSummon(this,ThrowRequest.SummonTargetLocation,ThrowRequest.PartySlotIndex);
+		Pokeball->InitializeForSummon(this, ThrowRequest.SummonTargetLocation, ThrowRequest.PartySlotIndex);
 
 		UPokeballSummonComponent* SummonComponent =
 			Pokeball->GetSummonComponent();
@@ -1487,7 +1612,7 @@ void ATrainerCharacter::ThrowThrowableProjectile(TSubclassOf<AProjectile> Projec
 			return;
 		}
 
-		SummonComponent->OnPokeBallSummonLanded.AddDynamic(this,&ATrainerCharacter::HandlePokeballSummonLanded);
+		SummonComponent->OnPokeBallSummonLanded.AddDynamic(this, &ATrainerCharacter::HandlePokeballSummonLanded);
 
 		break;
 	}
@@ -1840,7 +1965,7 @@ void ATrainerCharacter::HandleSendOutPokemonAtIndex(int32 SelectedPartyIndex, co
 
 	if(!IsValid(CurrentPokemon))
 	{
-		CurrentPokemon = nullptr;
+		AssignCurrentPokemon(nullptr);
 	}
 	
 	ATrainerPlayerState* TPS = GetTPS();
@@ -1905,7 +2030,7 @@ void ATrainerCharacter::HandleSendOutPokemonAtIndex(int32 SelectedPartyIndex, co
 	IChooseYou->SetPokemonTrainer(this);
 	IChooseYou->FinishSpawning(SpawnTransform);
 
-	CurrentPokemon = IChooseYou;
+	AssignCurrentPokemon(IChooseYou);
 	PokemonASC = nullptr;
 
 	TPS->SetPartyIndexClamped(SelectedPartyIndex);
@@ -1941,7 +2066,7 @@ void ATrainerCharacter::HandleSendOutPokemonAtTransform(int32 SelectedPartyIndex
 
 	if (!IsValid(CurrentPokemon))
 	{
-		CurrentPokemon = nullptr;
+		AssignCurrentPokemon(nullptr);
 	}
 
 	ATrainerPlayerState* TPS = GetTPS();
@@ -1998,7 +2123,7 @@ void ATrainerCharacter::HandleSendOutPokemonAtTransform(int32 SelectedPartyIndex
 	IChooseYou->SetPokemonTrainer(this);
 	IChooseYou->FinishSpawning(SpawnTransform);
 
-	CurrentPokemon = IChooseYou;
+	AssignCurrentPokemon(IChooseYou);
 	PokemonASC = nullptr;
 
 	TPS->SetPartyIndexClamped(SelectedPartyIndex);

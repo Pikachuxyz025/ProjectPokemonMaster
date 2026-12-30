@@ -399,6 +399,11 @@ void UPokemonCommandComponent::InstallCommand(UPokemonMoveDataAsset* Move, const
 
 bool UPokemonCommandComponent::TryCallCommand(int32 MoveIndex)
 {
+	return TryCallCommandWithTarget(MoveIndex, CurrentCommandTarget);
+}
+
+bool UPokemonCommandComponent::TryCallCommandWithTarget(int32 MoveIndex, const FPokemonCommandTarget& Target)
+{
 	FName Reason;
 	UPokemonMoveDataAsset* Move = ResolveMoveAtIndex(MoveIndex, Reason);
 	if (Move) Reason = ValidateMoveReservation(Move);
@@ -407,7 +412,7 @@ bool UPokemonCommandComponent::TryCallCommand(int32 MoveIndex)
 		UE_LOG(LogTemp, Display, TEXT("[PokemonCommand] Legacy rejected MoveIndex=%d Reason=%s"), MoveIndex, *Reason.ToString());
 		return false;
 	}
-	InstallCommand(Move, CurrentCommandTarget, FGuid());
+	InstallCommand(Move, Target, FGuid());
 	// Legacy AI/trainer ranged path still publishes to BT, and does not activate GAS here.
 	if (APokemonAIController* Controller = GetOwnerPokemon()->GetPokemonController())
 	{
