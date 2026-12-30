@@ -1012,7 +1012,8 @@ AActor* APokemon_Parent::GetAvatar_Implementation()
 
 AActor* APokemon_Parent::GetCombatTarget_Implementation()
 {
-	return GetPokemonController()->GetCombatTarget();
+	APokemonAIController* AIController = GetPokemonController();
+	return IsValid(AIController) ? AIController->GetCombatTarget() : nullptr;
 }
 
 int32 APokemon_Parent::GetELB(int32 BaseStat, const FGameplayTag& StatTag)

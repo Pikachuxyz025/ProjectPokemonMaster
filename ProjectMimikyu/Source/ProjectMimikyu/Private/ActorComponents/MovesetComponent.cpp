@@ -44,9 +44,9 @@ void UMovesetComponent::SpawnWithDataMoveSet(int32 CurrentPokemonLevel, UPokemon
 	TArray<UPokemonMoveDataAsset*> Selected;
 	for (const int32 Level : Levels)
 	{
-		if(UPokemonMoveDataAsset* Move = PokemonMoveList->FindPokemonMoveForLevel(Level))
+		if (UPokemonMoveDataAsset* Move = PokemonMoveList->FindPokemonMoveForLevel(Level); IsValid(Move))
 		{
-			Selected.Add(Move);
+			Selected.AddUnique(Move);
 			if (Selected.Num() >= 4)
 			{
 				break;
@@ -54,7 +54,7 @@ void UMovesetComponent::SpawnWithDataMoveSet(int32 CurrentPokemonLevel, UPokemon
 		}
 	}
 
-	ReplaceMoveset(MoveTemp(Selected), true);
+	ReplaceMoveset(MoveTemp(Selected), false);
 }
 
 void UMovesetComponent::SetupMoveset(TArray<UPokemonMoveDataAsset*> NewMoveset)

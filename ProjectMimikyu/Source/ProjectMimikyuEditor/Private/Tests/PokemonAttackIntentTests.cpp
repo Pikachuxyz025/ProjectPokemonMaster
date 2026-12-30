@@ -1119,7 +1119,12 @@ ATTACK_TEST(HeldCommandAndPossessionExit)
 		FFixture F;
 		if (!F.StartHeldProjectile(*this)) return false;
 		if (Case == 0) F.Command->ClearActiveMove();
-		else F.Pokemon->GetController()->UnPossess();
+		else 
+		{
+			F.Pokemon->GetController()->UnPossess();
+			TestNull(TEXT("Unpossessed pawn has no combat target"), 
+				IPokemonCombatInterface::Execute_GetCombatTarget(F.Pokemon));
+		}
 		F.SendMoveEdge(F.Target.TargetLocation, 1, false);
 		F.CheckForcedStop(Case == 0 ? TEXT("CommandCleared") : TEXT("PokemonUnpossessed"));
 	}
@@ -1134,7 +1139,12 @@ ATTACK_TEST(HeldMovesetReplacement)
 		if (!F.StartHeldProjectile(*this)) return false;
 		auto* Moves = F.Pokemon->GetMovesetComponent();
 		UPokemonMoveDataAsset* Replacement = Case == 0 ? F.Move : NewObject<UPokemonMoveDataAsset>(F.Pokemon);
-		Replacement->InputTag = F.Move->InputTag;
+
+		const FGameplayTag SuppliedTag = Case == 1
+			? FGameplayTag::RequestGameplayTag(TEXT("InputTag.2"))
+			: F.Move->InputTag;
+		Replacement->InputTag = SuppliedTag;
+		
 		const FDelegateHandle Hook = F.Intent->OnIntentResolved.AddLambda([&](const FPokemonIntentSequence&)
 			{
 				TestTrue(TEXT("Observer sees original slot"), Moves->CurrentPokemonMoves.Num() == 1 && Moves->CurrentPokemonMoves[0] == F.Move);
@@ -1152,6 +1162,8 @@ ATTACK_TEST(HeldMovesetReplacement)
 		if (Case == 2) continue;
 		const auto* Fresh = Moves->FindRuntimeState(Replacement);
 		if (!TestNotNull(TEXT("New PP record"), Fresh)) return false;
+		TestTrue(TEXT("Direct setup preserves the supplied tag"), Replacement->InputTag == SuppliedTag);
+		TestTrue(TEXT("PP record uses the supplied tag"), Fresh->InputTag == SuppliedTag);
 		TestEqual(TEXT("Existing rebuild policy starts full"), Fresh->CurrentPowerPoints, Fresh->MaxPowerPoints);
 	}
 	return true;
@@ -1178,9 +1190,13 @@ ATTACK_TEST(HeldSparseLevelRebuild)
 	AddRow(8, Fresh);
 	Moves->SpawnWithDataMoveSet(10, Data);
 	F.CheckForcedStop(TEXT("MovesetRebuilt"));
-	TestTrue(TEXT("Only one eligible distinct move"), Moves->CurrentPokemonMoves.Num() == 1 && Moves->CurrentPokemonMoves[0] == Fresh);
+	TestTrue(TEXT("Only one eligible distinct move"), Moves->CurrentPokemonMoves.Num() == 1 
+		&& Moves->CurrentPokemonMoves[0] == Fresh);
 	TestNull(TEXT("No stale PP"), Moves->FindRuntimeState(F.Move));
 	TestNotNull(TEXT("New PP initialized"), Moves->FindRuntimeState(Fresh));
+	TestEqual(TEXT("One PP record for the distinct move"),Moves->MoveRuntimeStates.Num(), 1);
+	TestTrue(TEXT("Level selection assigns the first slot"), 
+		Fresh->InputTag == FGameplayTag::RequestGameplayTag(TEXT("InputTag.1")));
 	return true;
 }
 
