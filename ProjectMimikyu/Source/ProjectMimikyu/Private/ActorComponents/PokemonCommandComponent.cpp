@@ -4,6 +4,7 @@
 #include "ActorComponents/PokemonNavigationComponent.h"
 #include "ActorComponents/TargetableComponent.h"
 #include "ActorComponents/PokemonLandingOrientationComponent.h"
+#include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "AIControllers/PokemonAIController.h"
 #include "ActorComponents/MovesetComponent.h"
 #include "AbilitySystem/PokemonAbilitySystemComponent.h"
@@ -1030,6 +1031,12 @@ void UPokemonCommandComponent::SelectRandomMove()
 
 void UPokemonCommandComponent::ClearActiveMove()
 {
+	const FGuid PreviousCommand = ActiveTrainerCommandId;
+	const FScopedPokemonMoveInterruption Stop(GetOwner(), TEXT("CommandCleared"));
+	if (PreviousCommand != ActiveTrainerCommandId || bSequencedCancellationRequested)
+	{
+		return;
+	}
 	if (bSequenceManaged)
 	{
 		CancelSequencedCommand(ActiveTrainerCommandId, TEXT("CommandCleared"));

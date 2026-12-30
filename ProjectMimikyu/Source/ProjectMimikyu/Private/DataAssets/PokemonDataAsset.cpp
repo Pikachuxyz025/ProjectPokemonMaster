@@ -19,9 +19,9 @@ FText UPokemonDataAsset::GetNameFromTag(const FGameplayTag& StatTag)
 
 UPokemonMoveDataAsset* UPokemonDataAsset::FindPokemonMoveForLevel(int32 CurrentLevel)
 {
-	for (FPokemonMovesetList MoveInfo : PokemonMoveInfo)
+	for (const FPokemonMovesetList& MoveInfo : PokemonMoveInfo)
 	{
-		if (MoveInfo.LevelLearned == CurrentLevel)
+		if (MoveInfo.LevelLearned == CurrentLevel && !MoveInfo.PokemonMovesLearntAtLevel.IsEmpty())
 		{
 			int32 MoveCount = MoveInfo.PokemonMovesLearntAtLevel.Num();
 			if (MoveCount > 1)

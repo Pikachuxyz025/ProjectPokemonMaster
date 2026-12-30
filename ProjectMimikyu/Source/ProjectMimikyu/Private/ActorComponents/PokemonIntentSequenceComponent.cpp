@@ -141,6 +141,7 @@ bool UPokemonIntentSequenceComponent::HasEligibleHeldMoveOwner() const
 	const ATrainerCharacter* Trainer = HeldMoveTrainer.Get();
 
 	if (bEndingPlay
+		|| bInterruptingMoves
 		|| !IsValid(Pokemon)
 		|| !IsValid(Trainer)
 		|| !Pokemon->HasAuthority()
@@ -450,6 +451,7 @@ bool UPokemonIntentSequenceComponent::SubmitHeldMove(ATrainerCharacter* Trainer,
 {
 	if (!GetOwner()
 		|| !GetOwner()->HasAuthority()
+		|| bInterruptingMoves
 		|| HasHeldMove()
 		|| !IsValid(Trainer)
 		|| Activation <= 0
@@ -502,7 +504,14 @@ void UPokemonIntentSequenceComponent::RevokeHeldMove(FName Reason, const ATraine
 	}
 
 	const FGuid IntentId = HeldMoveIntentId;
+	const FGuid CommandId = CurrentSequence.IntentId == IntentId ? CurrentSequence.AttackCommandId : FGuid();
+	const int32 Slot = HeldMoveIndex;
+	const int64 Activation = HeldMoveActivation;
 	ForgetHeldMove(IntentId);
+
+	UE_LOG(LogTemp,Verbose,TEXT("[RevokeHeldMove | MoveInput] Revoked Pokemon=%s Slot=%d Activation=%lld Intent=%s Command=%s Reason=%s"),
+		*GetNameSafe(GetOwner()), Slot, Activation, *IntentId.ToString(), *CommandId.ToString(), *Reason.ToString());
+
 	CancelIntent(IntentId, Reason);
 }
 
@@ -851,4 +860,29 @@ void UPokemonIntentSequenceComponent::LogEvent(const TCHAR* Event) const
 		*StaticEnum<EPokemonIntentSequenceState>()->GetNameStringByValue(static_cast<int64>(CurrentSequence.State)),
 		*Action.Reason.ToString(), *StaticEnum<EPokemonIntentType>()->GetNameStringByValue(static_cast<int64>(CurrentSequence.Type)),
 		*Action.Outcome.ToString());
+}
+
+FScopedPokemonMoveInterruption::FScopedPokemonMoveInterruption(AActor* Owner, FName Reason)
+{
+	if (!IsValid(Owner) || !Owner->HasAuthority())
+	{
+		return;
+	}
+
+	if (UPokemonIntentSequenceComponent* Component = Owner->FindComponentByClass<UPokemonIntentSequenceComponent>())
+	{
+		Intent = Component;
+		bPreviouslyInterrupting = Component->bInterruptingMoves;
+		Component->bInterruptingMoves = true;
+		Component->RevokeHeldMove(Reason);
+	}
+}
+
+FScopedPokemonMoveInterruption::~FScopedPokemonMoveInterruption()
+{
+	// A callback can enter a second stop or destroy the owner.
+	if (UPokemonIntentSequenceComponent* Component = Intent.Get())
+	{
+		Component->bInterruptingMoves = bPreviouslyInterrupting;
+	}
 }

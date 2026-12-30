@@ -54,6 +54,8 @@ public:
 	void RevokeHeldMove(FName Reason,
 		const ATrainerCharacter* ExpectedTrainer = nullptr);
 
+	bool IsInterruptingMoves() const { return bInterruptingMoves; }
+
 	bool HasHeldMove() const
 	{
 		return HeldMoveIntentId.IsValid();
@@ -160,6 +162,9 @@ private:
 	uint64 IntentMutationSerial = 0;
 	bool bEndingPlay = false;
 	
+	friend class FScopedPokemonMoveInterruption;
+	bool bInterruptingMoves = false;
+
 	// The component owner supplies the Pokemon Identity
 	TWeakObjectPtr<ATrainerCharacter> HeldMoveTrainer;
 
@@ -191,4 +196,21 @@ private:
 	void FinishSequence(EPokemonIntentSequenceState Result, FName Reason);
 	void UnbindExecutor();
 	void LogEvent(const TCHAR* Event) const;
+};
+
+
+// Game-thread scope. Keep replacement intents out until the caller has finished
+// changing the old command, movement, combat state or slots. Never end GAS here.
+class PROJECTMIMIKYU_API FScopedPokemonMoveInterruption final
+{
+public:
+	FScopedPokemonMoveInterruption(AActor* Owner, FName Reason);
+	~FScopedPokemonMoveInterruption();
+
+	FScopedPokemonMoveInterruption(const FScopedPokemonMoveInterruption&) = delete;
+	FScopedPokemonMoveInterruption& operator=(const FScopedPokemonMoveInterruption&) = delete;
+
+private:
+	TWeakObjectPtr<UPokemonIntentSequenceComponent> Intent;
+	bool bPreviouslyInterrupting = false;
 };

@@ -11,6 +11,7 @@
 #include "GameplayTags/PokemonGameplayTags.h"
 #include "ActorComponents/PokemonDecisionComponent.h"
 #include "ActorComponents/PokemonNavigationComponent.h"
+#include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Navigation/CrowdFollowingComponent.h"
 #include "BehaviorTree/BlackboardComponent.h"
@@ -85,8 +86,11 @@ void APokemonAIController::RestartPokemonDecisionMaking()
 
 void APokemonAIController::EndCombat()
 {
+	APokemon_Parent* Pokemon = ControlledPokemon ? ControlledPokemon : Cast<APokemon_Parent>(GetPawn());
+	const FScopedPokemonMoveInterruption Stop(Pokemon, TEXT("CombatEnded"));
+	
 	ClearCombatTarget();
-
+	
 	SetPokemonState(EPokemonState::EPS_Passive);
 	SetBlackboardCurrentMove(nullptr);
 	SetBlackboardDesiredCombatMode(FPokemonGameplayTags::Get().AI_Decision_Combat_Idle);
@@ -97,8 +101,7 @@ void APokemonAIController::EndCombat()
 	ClearFocus(EAIFocusPriority::Move);
 	ClearFocus(EAIFocusPriority::Gameplay);
 
-	APokemon_Parent* Pokemon = ControlledPokemon ? ControlledPokemon : Cast<APokemon_Parent>(GetPawn());
-	if (!Pokemon)
+	if (!IsValid(Pokemon))
 	{
 		return;
 	}
@@ -106,7 +109,7 @@ void APokemonAIController::EndCombat()
 	Pokemon->ClearCommandTarget();
 	Pokemon->ClearActiveCommandState();
 
-	if (UPokemonNavigationComponent* NavComp = Pokemon->FindComponentByClass<UPokemonNavigationComponent>())
+	if (UPokemonNavigationComponent* NavComp = Pokemon->GetNavigationComponent())
 	{
 		NavComp->ClearNavigationIntent();
 	}
@@ -187,6 +190,9 @@ void APokemonAIController::OnPossess(APawn* InPawn)
 
 void APokemonAIController::OnUnPossess()
 {
+	APokemon_Parent* Pokemon = ControlledPokemon ? ControlledPokemon : Cast<APokemon_Parent>(GetPawn());
+	const FScopedPokemonMoveInterruption Stop(Pokemon,TEXT("PokemonUnpossessed"));
+	ControlledPokemon = nullptr;
 	Super::OnUnPossess();
 	if (PokemonDecisionComponent)
 	{

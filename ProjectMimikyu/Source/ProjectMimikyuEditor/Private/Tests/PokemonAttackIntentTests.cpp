@@ -12,6 +12,9 @@
 #include "ActorComponents/PokemonCommandComponent.h"
 #include "ActorComponents/PokemonImpactResolverComponent.h"
 #include "ActorComponents/PokemonIntentSequenceComponent.h"
+#include "ActorComponents/PokemonCombatStateComponent.h"
+#include "ActorComponents/PokemonIncapacitationComponent.h"
+#include "GameplayTags/PokemonCombatGameplayTags.h"
 #include "AIControllers/PokemonAIController.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BehaviorTree/BlackboardData.h"
@@ -20,6 +23,8 @@
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Vector.h"
 #include "BlackboardKeyType_GameplayTag.h"
 #include "DataAssets/PokemonMoveDataAsset.h"
+#include "DataAssets/PokemonDataAsset.h"
+#include "Interfaces/PokemonCombatInterface.h"
 
 namespace PokemonAttackTests
 {
@@ -42,6 +47,7 @@ namespace PokemonAttackTests
 
 		FPokemonIntentSequence LastResult;
 		EPokemonAttackExecutionOutcome LastCommandOutcome = EPokemonAttackExecutionOutcome::None;
+		FName LastCommandReason = NAME_None;
 		FDelegateHandle CommandHandle, IntentHandle;
 		FAutomationTestBase* TestContext = nullptr;
 
@@ -80,6 +86,8 @@ namespace PokemonAttackTests
 				};
 
 			Key(TEXT("CurrentMove"), NewObject<UBlackboardKeyType_Object>(Data));
+			Key(TEXT("CombatTarget"), NewObject<UBlackboardKeyType_Object>(Data));
+			Key(TEXT("DesiredCombatMode"), NewObject<UBlackboardKeyType_GameplayTag>(Data));
 			Key(TEXT("PokemonActionState"), NewObject<UBlackboardKeyType_GameplayTag>(Data));
 			Key(TEXT("PokemonState"), NewObject<UBlackboardKeyType_Enum>(Data));
 			Key(TEXT("SpawnLocationAnchor"), NewObject<UBlackboardKeyType_Vector>(Data));
@@ -115,10 +123,11 @@ namespace PokemonAttackTests
 			Target.TargetType = EPokemonCommandTargetType::Location;
 			Target.TargetLocation = FVector(75.f, 20.f, 2.f);
 
-			CommandHandle = Command->OnTrainerCommandResolved.AddLambda([this](FGuid Id, EPokemonAttackExecutionOutcome Outcome, FName)
+			CommandHandle = Command->OnTrainerCommandResolved.AddLambda([this](FGuid Id, EPokemonAttackExecutionOutcome Outcome, FName Reason)
 				{
 					++CommandResults;
 					LastCommandOutcome = Outcome;
+					LastCommandReason = Reason;
 					bRetiredAtResult = Command->GetActiveTrainerCommandId() != Id;
 					bTasksEndedAtResult = !Probe->Task.IsValid() || Probe->Task->IsFinished();
 				});
@@ -322,6 +331,45 @@ namespace PokemonAttackTests
 		{
 			return TestContext->TestTrue(bStart ? TEXT("Dispatch trainer press") : TEXT("Dispatch trainer end"),
 				DispatchMoveEdge(Aim, Activation, bStart, Slot, Expected));
+		}
+
+		int32 RemainingPP() const
+		{
+			const auto* State = Pokemon->GetMovesetComponent()->FindRuntimeState(Move);
+			return State ? State->CurrentPowerPoints :INDEX_NONE;
+		}
+
+		bool PrepareHeldProjectile(FAutomationTestBase& Test)
+		{
+			if (!Init(Test, false)) return false;
+			Move->Ability = UPokemonRangedAutomationAbility::StaticClass();
+			Move->bSupportsHeldCommand = true;
+			ASC->AddCharacterAbilities({ Move });
+			Probe->Mode = EPokemonAttackTestMode::CommitAndHold;
+			return true;
+		}
+
+		bool StartHeldProjectile(FAutomationTestBase& Test)
+		{
+			return PrepareHeldProjectile(Test)
+				&& SendMoveEdge(Target.TargetLocation, 1, true)
+				&& RequireActiveAbility()
+				&& Test.TestTrue(TEXT("Commited hold"), Probe->bCommitSucceeded && Intent->HasHeldMove())
+				&& Test.TestEqual(TEXT("One initial debit"), RemainingPP(), 2);
+		}
+
+		void CheckForcedStop(FName Reason)
+		{
+			TestContext->TestFalse(TEXT("No held identity"), Intent->HasHeldMove());
+			TestContext->TestFalse(TEXT("No active reservation"), Command->IsCommandActive());
+			TestContext->TestEqual(TEXT("One parent result"), IntentResults, 1);
+			TestContext->TestEqual(TEXT("One command result"), CommandResults, 1);
+			TestContext->TestEqual(TEXT("Parent interrupted"), LastResult.State, EPokemonIntentSequenceState::Interrupted);
+			TestContext->TestEqual(TEXT("Command interrupted"), LastCommandOutcome, EPokemonAttackExecutionOutcome::Interrupted);
+			TestContext->TestEqual(TEXT("First parent reason"), LastResult.Reason, Reason);
+			TestContext->TestEqual(TEXT("First command reason"), LastCommandReason, Reason);
+			TestContext->TestTrue(TEXT("Old command retired before notification"), bRetiredAtResult);
+			TestContext->TestTrue(TEXT("Old tasks ended before command result"), bTasksEndedAtResult);
 		}
 
 		bool TrainerCall(FAutomationTestBase& Test, FVector AimLocation)
@@ -941,6 +989,249 @@ ATTACK_TEST(CancellationWaitsForDeferredCleanup)
 	if (!F.SubmitRunning()) return false;
 	F.Probe->Ability->Finish();
 
+	return true;
+}
+
+ATTACK_TEST(HeldForcedCombatStop)
+{
+	FFixture F;
+	if (!F.StartHeldProjectile(*this)) return false;
+	auto* Controller = Cast<APokemonAIController>(F.Pokemon->GetController());
+	if (!TestNotNull(TEXT("Possessed controller"), Controller)) return false;
+	const FGuid First = F.Command->GetActiveTrainerCommandId();
+	bool bObserved = false;
+	const FDelegateHandle Hook = F.Intent->OnIntentResolved.AddLambda([&](const FPokemonIntentSequence&)
+		{
+			if (bObserved) return;
+			bObserved = true;
+			TestFalse(TEXT("Identity gone inside observer"), F.Intent->HasHeldMove());
+			F.Command->ClearActiveMove();
+			TestFalse(TEXT("Nested clear preserves outer guard"), F.Pokemon->CanAct());
+			F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+			TestFalse(TEXT("Callback cannot install a hold"), F.Intent->HasHeldMove());
+		});
+
+	Controller->EndCombat();
+	F.Intent->OnIntentResolved.Remove(Hook);
+	TestTrue(TEXT("Observer ran"), bObserved);
+	Controller->EndCombat();
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	F.CheckForcedStop(TEXT("CombatEnded"));
+	TestEqual(TEXT("One charge despite overlapping signals"), F.RemainingPP(), 2);
+	TestTrue(TEXT("Stop scope restored"), F.Pokemon->CanAct());
+	F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+	TestFalse(TEXT("Rejected activation stays spent"), F.Intent->HasHeldMove());
+	if (!F.SendMoveEdge(F.Target.TargetLocation, 3, true) || !F.RequireActiveAbility()) return false;
+	const FGuid Second = F.Command->GetActiveTrainerCommandId();
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	TestTrue(TEXT("Stale release leaves replacement intact"), Second != First && F.Intent->IsHeldMoveCommand(Second));
+	F.SendMoveEdge(F.Target.TargetLocation, 3, false);
+	TestEqual(TEXT("Only two accepted commands"), F.CommandResults, 2);
+	TestEqual(TEXT("Only two debits"), F.RemainingPP(), 1);
+	return true;
+}
+
+ATTACK_TEST(HeldStopDuringApproach)
+{
+	FFixture F;
+	if (!F.Init(*this, true, true)) return false;
+	F.Move->bSupportsHeldCommand = true;
+	if (!F.SendMoveEdge(F.Target.TargetLocation, 1, true)
+		|| !TestTrue(TEXT("Reserved before GAS"), F.Intent->HasHeldMove() && F.Command->IsCommandActive())) return false;
+	if (F.Pokemon && F.Pokemon->Implements<UPokemonCombatInterface>())
+	{
+		TScriptInterface<IPokemonCombatInterface> Combat = F.Pokemon;
+		Combat->DisengageFromCombat();
+	}
+	else
+	{
+		TestFalse(TEXT("Pokemon does not implement combat interface"), true);
+		return false;
+	}
+	F.Nav->TickComponent(1.f / 60.f, LEVELTICK_All, nullptr);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	F.CheckForcedStop(TEXT("CombatEnded"));
+	TestEqual(TEXT("A late tick cannot launch"), F.Probe->Activations, 0);
+	TestEqual(TEXT("Pre-commit stop costs zero"), F.RemainingPP(), 3);
+	return true;
+}
+
+ATTACK_TEST(HeldIncapacitation)
+{
+	for (int32 Case = 0; Case < 4; ++Case)
+	{
+		FFixture F;
+		if (!F.StartHeldProjectile(*this)) return false;
+		auto* Incap = F.Pokemon->FindComponentByClass<UPokemonIncapacitationComponent>();
+		if (!TestNotNull(TEXT("Incapacitation component"), Incap)) return false;
+		Incap->InitializePokemonOwner(F.Pokemon);
+		switch (Case)
+		{
+		case 0: Incap->ApplyKnockback(FVector(10.f, 0.f, 15.f), false, false); break;
+		case 1: Incap->EnterProneState(); break;
+		case 2: Incap->FinalizeFaintedProneState(); break;
+		case 3: F.Pokemon->Debug_TestCollapseFaint(); break;
+		}
+		TestTrue(TEXT("Incapacitation installed"), F.Pokemon->IsIncapacitated());
+		if (Case >= 2)
+		{
+			TestTrue(TEXT("Faint remains prone"), F.Pokemon->IsPokemonFaintedProne());
+			TestFalse(TEXT("Return remains manual"), F.Pokemon->IsActorBeingDestroyed());
+		}
+		F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+		F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		F.CheckForcedStop(Case >= 2 ? TEXT("OwnerFainted") : TEXT("OwnerIncapacitated"));
+		TestEqual(TEXT("No second commit"), F.RemainingPP(), 2);
+	}
+	return true;
+}
+
+ATTACK_TEST(HeldHardCombatStates)
+{
+	const auto& Tags = FPokemonCombatGameplayTags::Get();
+	for (const FGameplayTag HardStop : { Tags.Combat_State_HitStun, Tags.Combat_State_Launched })
+	{
+		FFixture F;
+		if (!F.StartHeldProjectile(*this)) return false;
+		auto* States = F.Pokemon->GetCombatStateComponent();
+		if (!TestNotNull(TEXT("Combat states"), States)) return false;
+		const FGuid Id = F.Command->GetActiveTrainerCommandId();
+		States->SetCombatState(Tags.Combat_State_Attacking, 0.f);
+		TestFalse(TEXT("Busy for new actions"), F.Pokemon->CanAct());
+		TestTrue(TEXT("Own action keeps hold"), F.Intent->IsHeldMoveCommand(Id));
+		States->ClearCombatState(Tags.Combat_State_Attacking);
+		States->SetCombatState(HardStop, 1.f);
+		States->SetCombatState(HardStop, 2.f);
+		F.Command->ClearActiveMove();
+		F.CheckForcedStop(HardStop.GetTagName());
+		TestTrue(TEXT("Hard stop remains active"), States->HasCombatState(HardStop));
+		States->ClearCombatState(HardStop);
+		TestTrue(TEXT("Clearing restores eligibility"), F.Pokemon->CanAct());
+		TestFalse(TEXT("Clearing never resurrects a hold"), F.Intent->HasHeldMove());
+	}
+	return true;
+}
+
+ATTACK_TEST(HeldCommandAndPossessionExit)
+{
+	for (int32 Case = 0; Case < 2; ++Case)
+	{
+		FFixture F;
+		if (!F.StartHeldProjectile(*this)) return false;
+		if (Case == 0) F.Command->ClearActiveMove();
+		else F.Pokemon->GetController()->UnPossess();
+		F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		F.CheckForcedStop(Case == 0 ? TEXT("CommandCleared") : TEXT("PokemonUnpossessed"));
+	}
+	return true;
+}
+
+ATTACK_TEST(HeldMovesetReplacement)
+{
+	for (int32 Case = 0; Case < 3; ++Case)
+	{
+		FFixture F;
+		if (!F.StartHeldProjectile(*this)) return false;
+		auto* Moves = F.Pokemon->GetMovesetComponent();
+		UPokemonMoveDataAsset* Replacement = Case == 0 ? F.Move : NewObject<UPokemonMoveDataAsset>(F.Pokemon);
+		Replacement->InputTag = F.Move->InputTag;
+		const FDelegateHandle Hook = F.Intent->OnIntentResolved.AddLambda([&](const FPokemonIntentSequence&)
+			{
+				TestTrue(TEXT("Observer sees original slot"), Moves->CurrentPokemonMoves.Num() == 1 && Moves->CurrentPokemonMoves[0] == F.Move);
+				TestEqual(TEXT("Observer sees original debit"), F.RemainingPP(), 2);
+				Moves->SetupMoveset({});
+				TestEqual(TEXT("Nested rebuild ignored"), F.RemainingPP(), 2);
+			});
+		if (Case == 2) Moves->SetupMoveset({});
+		else Moves->SetupMoveset({ Replacement });
+		F.Intent->OnIntentResolved.Remove(Hook);
+		F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		F.CheckForcedStop(TEXT("MovesetRebuilt"));
+		TestEqual(TEXT("Outer slots installed"), Moves->CurrentPokemonMoves.Num(), Case == 2 ? 0 : 1);
+		if (Case != 0) TestNull(TEXT("Old resource record gone"), Moves->FindRuntimeState(F.Move));
+		if (Case == 2) continue;
+		const auto* Fresh = Moves->FindRuntimeState(Replacement);
+		if (!TestNotNull(TEXT("New PP record"), Fresh)) return false;
+		TestEqual(TEXT("Existing rebuild policy starts full"), Fresh->CurrentPowerPoints, Fresh->MaxPowerPoints);
+	}
+	return true;
+}
+
+ATTACK_TEST(HeldSparseLevelRebuild)
+{
+	FFixture F;
+	if (!F.StartHeldProjectile(*this)) return false;
+	auto* Moves = F.Pokemon->GetMovesetComponent();
+	Moves->SpawnWithDataMoveSet(10, nullptr);
+	TestTrue(TEXT("Invalid source leaves hold alone"), F.Intent->HasHeldMove());
+	auto* Data = NewObject<UPokemonDataAsset>(F.Pokemon);
+	auto* Fresh = NewObject<UPokemonMoveDataAsset>(F.Pokemon);
+	const auto AddRow = [Data](int32 Level, UPokemonMoveDataAsset* Move)
+		{
+			FPokemonMovesetList& Row = Data->PokemonMoveInfo.AddDefaulted_GetRef();
+			Row.LevelLearned = Level;
+			if (Move) Row.PokemonMovesLearntAtLevel.Add(Move);
+		};
+	AddRow(12, F.Move);
+	AddRow(2, Fresh);
+	AddRow(8, nullptr);
+	AddRow(8, Fresh);
+	Moves->SpawnWithDataMoveSet(10, Data);
+	F.CheckForcedStop(TEXT("MovesetRebuilt"));
+	TestTrue(TEXT("Only one eligible distinct move"), Moves->CurrentPokemonMoves.Num() == 1 && Moves->CurrentPokemonMoves[0] == Fresh);
+	TestNull(TEXT("No stale PP"), Moves->FindRuntimeState(F.Move));
+	TestNotNull(TEXT("New PP initialized"), Moves->FindRuntimeState(Fresh));
+	return true;
+}
+
+ATTACK_TEST(HeldRebuildDuringDispatch)
+{
+	FFixture F;
+	if (!F.PrepareHeldProjectile(*this)) return false;
+	const FDelegateHandle Hook = F.ASC->AbilityActivatedCallbacks.AddLambda([&F](UGameplayAbility*)
+		{
+			F.Pokemon->GetMovesetComponent()->SetupMoveset({ F.Move });
+		});
+	F.SendMoveEdge(F.Target.TargetLocation, 1, true);
+	F.ASC->AbilityActivatedCallbacks.Remove(Hook);
+	F.CheckForcedStop(TEXT("MovesetRebuilt"));
+	TestEqual(TEXT("Cancelled before ability body"), F.Probe->Activations, 0);
+	TestEqual(TEXT("No debit on new data"), F.RemainingPP(), 3);
+	return true;
+}
+
+ATTACK_TEST(HeldDeferredInterruption)
+{
+	FFixture F;
+	if (!F.StartHeldProjectile(*this)) return false;
+	F.Probe->Ability->WithAbilityScopeLock([&]
+		{
+			F.Pokemon->GetMovesetComponent()->SetupMoveset({ F.Move });
+			if (F.Pokemon && F.Pokemon->Implements<UPokemonCombatInterface>())
+			{
+				TScriptInterface<IPokemonCombatInterface> Combat = F.Pokemon;
+				Combat->DisengageFromCombat();
+			}
+			else
+			{
+				TestFalse(TEXT("Pokemon does not implement combat interface"), true);
+			}
+			F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+			TestFalse(TEXT("Hold retired immediately"), F.Intent->HasHeldMove());
+			TestEqual(TEXT("Parent resolves immediately"), F.IntentResults, 1);
+			TestEqual(TEXT("Command waits for unlock"), F.CommandResults, 0);
+			TestTrue(TEXT("GAS cleanup pending"), F.Command->IsSequencedExecutionEnding());
+			TestFalse(TEXT("Old ability cannot spend from rebuilt PP"), F.Probe->Ability->CommitPokemonMove());
+			F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+			TestFalse(TEXT("No overlap while ending"), F.Intent->HasHeldMove());
+		});
+	F.CheckForcedStop(TEXT("MovesetRebuilt"));
+	TestEqual(TEXT("Rebuilt pool untouched"), F.RemainingPP(), 3);
+	if (!F.SendMoveEdge(F.Target.TargetLocation, 3, true) || !F.RequireActiveAbility()) return false;
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	TestTrue(TEXT("Replacement survives late release"), F.Intent->HasHeldMove());
+	F.SendMoveEdge(F.Target.TargetLocation, 3, false);
+	TestEqual(TEXT("Replacement paid once"), F.RemainingPP(), 2);
 	return true;
 }
 

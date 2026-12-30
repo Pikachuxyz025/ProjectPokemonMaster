@@ -1,5 +1,5 @@
 #include "ActorComponents/PokemonCombatStateComponent.h"
-
+#include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "GameplayTags/PokemonCombatGameplayTags.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
@@ -123,13 +123,6 @@ void UPokemonCombatStateComponent::SetCombatState(FGameplayTag StateTag, float D
 		ActiveStateTimers.Remove(StateTag);
 	}
 
-	// Only broadcast activation when transitioning from inactive to active.
-	if (!bWasAlreadyActive)
-	{
-		ActiveCombatStates.AddTag(StateTag);
-		OnCombatStateChanged.Broadcast(StateTag, true);
-	}
-
 	if (Duration > 0.f)
 	{
 		FTimerHandle NewTimerHandle;
@@ -146,9 +139,25 @@ void UPokemonCombatStateComponent::SetCombatState(FGameplayTag StateTag, float D
 		}
 	}
 
+	// Publish only after the timer is installed. Cancellation listeners may clear
+	// or replace this state synchronously and must own the final timer.
+	if (!bWasAlreadyActive)
+	{
+		ActiveCombatStates.AddTag(StateTag);
+		if (StateTag == CombatTags.Combat_State_HitStun || StateTag == CombatTags.Combat_State_Launched)
+		{
+			const FScopedPokemonMoveInterruption Stop(GetOwner(), StateTag.GetTagName());
+		}
+		if(ActiveCombatStates.HasTagExact(StateTag))
+		{
+			OnCombatStateChanged.Broadcast(StateTag, true);
+		}
+	}
+
 	const UEnum* PolicyEnum = StaticEnum<ECombatStateApplyPolicy>();
 
-	const FString PolicyName = PolicyEnum ? PolicyEnum->GetNameStringByValue(static_cast<int64>(ApplyPolicy)) : TEXT("Unknown");
+	const FString PolicyName = PolicyEnum ? PolicyEnum->GetNameStringByValue(static_cast<int64>(ApplyPolicy)) 
+		: TEXT("Unknown");
 
 	UE_LOG(
 		LogPokemonCombatState,

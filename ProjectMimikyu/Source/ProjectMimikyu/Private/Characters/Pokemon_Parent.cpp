@@ -432,8 +432,7 @@ FPokemonUIInfo APokemon_Parent::GetPokemonUIInfo(bool bNeedsSetup)
 
 APokemonAIController* APokemon_Parent::GetPokemonController()
 {
-	if (!PokemonController)
-		PokemonController = Cast<APokemonAIController>(Controller);
+	PokemonController = Cast<APokemonAIController>(Controller);
 	return PokemonController;
 }
 
@@ -752,6 +751,12 @@ bool APokemon_Parent::IsIncapacitated() const
 
 bool APokemon_Parent::CanAct() const
 {
+	// Reject callback-driven starts through both the legacy and sequenced routes.
+	if (IntentSequenceComponent && IntentSequenceComponent->IsInterruptingMoves())
+	{
+		return false;
+	}
+
 	const bool bCanActFromIncapacitation = IncapacitationComponent
 		? IncapacitationComponent->CanAct()
 		: true;
@@ -785,11 +790,16 @@ void APokemon_Parent::Fainted(const FVector& DeathImpulse)
 	}
 
 	bIsDead = true;
-	if (CommandComponent && CommandComponent->IsSequencedCommand(CommandComponent->GetActiveTrainerCommandId()))
+	const FGuid PreviousCommand = CommandComponent ? CommandComponent->GetActiveTrainerCommandId() : FGuid();
+	const FScopedPokemonMoveInterruption Stop(this, TEXT("OwnerFainted"));
+
+	// Preserve ordinary and legacy faint handling. Never target a callback's replacement.
+	if (CommandComponent && CommandComponent->IsSequencedCommand(PreviousCommand))
 	{
-		CommandComponent->CancelSequencedCommand(CommandComponent->GetActiveTrainerCommandId(), TEXT("OwnerFainted"));
+		CommandComponent->CancelSequencedCommand(PreviousCommand, TEXT("OwnerFainted"));
 	}
-	else
+	else if (CommandComponent && PreviousCommand.IsValid()
+		&& CommandComponent->GetActiveTrainerCommandId() == PreviousCommand)
 	{
 		AttackEnded();
 	}
@@ -1108,6 +1118,7 @@ void APokemon_Parent::DisengageFromCombat()
 	APokemonAIController* AIController = GetPokemonController();
 	if (!AIController)
 	{
+		const FScopedPokemonMoveInterruption Stop(this,TEXT("CombatEnded"));
 		return;
 	}
 

@@ -98,6 +98,7 @@ void UPokemonIncapacitationComponent::EnterCollapsedFaint()
 
 void UPokemonIncapacitationComponent::EnterProneState()
 {
+	const FScopedPokemonMoveInterruption Stop(GetOwner(), TEXT("OwnerIncapacitated"));
 	ForceStopMotion();
 	ExitControlledRagdoll();
 
@@ -115,6 +116,7 @@ void UPokemonIncapacitationComponent::EnterProneState()
 
 void UPokemonIncapacitationComponent::FinalizeFaintedProneState()
 {
+	const FScopedPokemonMoveInterruption Stop(GetOwner(), TEXT("OwnerFainted"));
 	ForceStopMotion();
 
 	bIsProne = true;
@@ -158,6 +160,7 @@ void UPokemonIncapacitationComponent::StopCombatAndMovement()
 		return;
 	}
 
+	const FScopedPokemonMoveInterruption Stop(OwnerPokemon, TEXT("OwnerIncapacitated"));
 	if (UPokemonIntentSequenceComponent* Intent = OwnerPokemon->GetIntentSequenceComponent())
 	{
 		Intent->RevokeHeldDefense(TEXT("OwnerIncapacitated"));
@@ -261,7 +264,7 @@ bool UPokemonIncapacitationComponent::TryBounceFromImpact(const FHitResult& HitR
 	}
 
 	const float ImpactSpeed = CurrentVelocity.Size();
-	if(ImpactSpeed<KnockbackTuning.BounceThreshold)
+	if (ImpactSpeed < KnockbackTuning.BounceThreshold)
 	{
 		return false;
 	}
@@ -276,7 +279,7 @@ bool UPokemonIncapacitationComponent::TryBounceFromImpact(const FHitResult& HitR
 
 	const FVector ReflectedVelocity = FMath::GetReflectionVector(CurrentVelocity, HitResult.ImpactNormal) * KnockbackTuning.BounceVelocityMultiplier;
 
-	if(USkeletalMeshComponent*MeshComp=GetPokemonMesh())
+	if (USkeletalMeshComponent* MeshComp = GetPokemonMesh())
 	{
 		MeshComp->SetAllPhysicsLinearVelocity(FVector::ZeroVector);
 		MeshComp->AddImpulse(ReflectedVelocity, NAME_None, true);

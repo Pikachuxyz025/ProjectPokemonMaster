@@ -83,6 +83,10 @@ protected:
 private:
 	void InitializeMoveRuntimeStates();
 
+	bool bRebuildingMoveset = false;
+
+	void ReplaceMoveset(TArray< UPokemonMoveDataAsset*> NewMoveset,bool bAssignSlotTags);
+
 	void StartPowerPointRecharge(FPokemonMoveRuntimeState& RuntimeState);
 
 	void CompletePowerPointRecharge(FGameplayTag InputTag);
