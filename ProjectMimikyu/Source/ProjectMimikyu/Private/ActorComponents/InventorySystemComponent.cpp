@@ -6,11 +6,14 @@
 #include "ActorComponents/ItemDataComponent.h"
 #include "Characters/TrainerCharacter.h"
 #include "Engine/DataTable.h"
+#include "GameFramework/PlayerState.h"
+#include "Net/UnrealNetwork.h"
 
 
 UInventorySystemComponent::UInventorySystemComponent()
 {	
 	PrimaryComponentTick.bCanEverTick = true;
+	SetIsReplicatedByDefault(true);
 }
 
 
@@ -19,112 +22,118 @@ void UInventorySystemComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	Content.SetNum(InventorySize);
+	if (GetOwner() && GetOwner()->HasAuthority())
+	{
+		Content.SetNum(FMath::Max(InventorySize, 0));
+	}
 }
+
+void UInventorySystemComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME_CONDITION(UInventorySystemComponent, Content, COND_OwnerOnly);
+}
+
+void UInventorySystemComponent::OnRep_Content()
+{
+	const APlayerState* State = IsValid(OwnerCharacter) ? OwnerCharacter->GetPlayerState() : nullptr;
+	const int32 PlayerId = IsValid(State) ? State->GetPlayerId() : INDEX_NONE;
+
+	int64 TotalUnits = 0;
+	for (const FInventorySlotInfo& Slot : Content)
+	{
+		TotalUnits += Slot.Quantity;
+	}
+
+	UE_LOG(LogTemp,Display,TEXT("[Pickup] InventorySync PlayerId=%d TotalUnits=%lld"), PlayerId, TotalUnits);
+	OnInventoryUpdated.Broadcast();
+}	
 
 void UInventorySystemComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 }
 
-void UInventorySystemComponent::Interact(AItem* ItemToAdd)
+bool UInventorySystemComponent::Interact(AItem* ItemToAdd)
 {
-	if(!ItemToAdd)
+	if (!IsValid(OwnerCharacter) || !OwnerCharacter->HasAuthority() || !IsValid(ItemToAdd)
+		|| ItemToAdd->IsActorBeingDestroyed() || !ItemToAdd->IsOverlappingActor(OwnerCharacter))
 	{
-		return;
+		return false;
 	}
 
 	UItemDataComponent* ItemData = ItemToAdd->GetItemData();
-	if (!ItemData)
+	if (!IsValid(ItemData) || !ItemData->GetInvetoryItemInfo())
 	{
-		return;
+		return false;
 	}
 
-	FInventoryItemInfo* ItemInfo = ItemData->GetInvetoryItemInfo();
-	
-	if (!ItemInfo)
-		return;
-
-	FName ItemID = ItemToAdd->GetItemID();
-	int32 Quantity = ItemToAdd->GetQuantity();
-
-
-	UE_LOG(LogTemp, Display, TEXT("Add Item: %s"),*ItemID.ToString());
-	UE_LOG(LogTemp, Display, TEXT("Item Quantity: %d"),Quantity);
-
-	if (AddToInventory(ItemID, Quantity))
-	{
-		UE_LOG(LogTemp, Display, TEXT("Item added"));
-
-		if (OwnerCharacter)
-		{
-			OwnerCharacter->SetOverlappingItem(nullptr);
-		}
-
-		ItemToAdd->Destroy();
-		OnInventoryUpdated.Broadcast();
-	}
+	// Both the row and the quantity come from the server's world item.
+	const FName ItemID = ItemToAdd->GetItemID();
+	return GetInventoryItemInfo(ItemID) && TryInsert(ItemID, ItemToAdd->GetQuantity(), ItemToAdd);
 }
 
 
 bool UInventorySystemComponent::AddToInventory(FName ItemID, int32 Quantity)
 {
-	if (ItemID.IsNone() || Quantity <= 0)
+	return TryInsert(ItemID, Quantity, nullptr);
+}
+	
+bool UInventorySystemComponent::TryInsert(FName ItemID, int32 Quantity, AItem* PickupActor)
+{
+	if (!GetOwner() || !GetOwner()->HasAuthority() || ItemID.IsNone() || Quantity <= 0)
 	{
 		return false;
 	}
 
-	int32 QuantityRemaining = Quantity;
+	// Stage the entire pickup so a full inventory cannot keep a partial grant on retry.
+	TArray<FInventorySlotInfo> Proposed = Content;
 
-	while (QuantityRemaining > 0)
+	const int32 MaxStackSize = GetMaxStackSize(ItemID);
+	int32 Remaining = Quantity;
+	for (FInventorySlotInfo& Slot : Proposed)
 	{
-		int32 ExistingStackIndex = INDEX_NONE;
-
-		if (FindSlot(ItemID, ExistingStackIndex))
-		{
-			const int32 MaxStackSize = GetMaxStackSize(ItemID);
-			const int32 CurrentQuantity = Content[ExistingStackIndex].Quantity;
-			const int32 SpaceRemaining = MaxStackSize - CurrentQuantity;
-
-			if (SpaceRemaining <= 0)
-			{
-				break;
-			}
-
-			const int32 AmountToAdd = FMath::Min(SpaceRemaining, QuantityRemaining);
-			Content[ExistingStackIndex].Quantity += AmountToAdd;
-			QuantityRemaining -= AmountToAdd;
-
-			continue;
-		}
-		int32 EmptyIndex = INDEX_NONE;
-
-		if (!AnyEmptySlotAvailable(EmptyIndex))
+		if (Remaining == 0)
 		{
 			break;
 		}
 
-		const int32 MaxStackSize = GetMaxStackSize(ItemID);
-		const int32 AmountToAdd = FMath::Min(MaxStackSize, QuantityRemaining);
-
-		FInventorySlotInfo NewSlot;
-		NewSlot.ItemID = ItemID;
-		NewSlot.Quantity = AmountToAdd;
-
-		Content[EmptyIndex] = NewSlot;
-		QuantityRemaining -= AmountToAdd;
+		if (Slot.ItemID == ItemID && !Slot.IsEmpty() && Slot.Quantity < MaxStackSize)
+		{
+			const int32 Added = FMath::Min(Remaining, MaxStackSize - Slot.Quantity);
+			Slot.Quantity += Added;
+			Remaining -= Added;
+		}
 	}
 
-	const bool bAddedEverything = QuantityRemaining <= 0;
-
-	if (!bAddedEverything)
+	for (FInventorySlotInfo& Slot : Proposed)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("Not enough space to add all items. %d items could not be added."), QuantityRemaining);
+		if (Remaining == 0)
+		{
+			break;
+		}
+		if (Slot.IsEmpty())
+		{
+			Slot.ItemID = ItemID;
+			Slot.Quantity = FMath::Min(Remaining, MaxStackSize);
+			Remaining -= Slot.Quantity;
+		}
+	}
+
+	if (Remaining > 0 || (PickupActor && !PickupActor->Destroy()))
+	{
+		return false;
+	}
+
+	Content = MoveTemp(Proposed);
+
+	if (PickupActor && IsValid(OwnerCharacter))
+	{
+		OwnerCharacter->SetOverlappingItem(nullptr);
 	}
 
 	OnInventoryUpdated.Broadcast();
-
-	return bAddedEverything;
+	return true;
 }
 
 void UInventorySystemComponent::RemoveFromInventory()

@@ -51,20 +51,18 @@ class PROJECTMIMIKYU_API UInventorySystemComponent : public UActorComponent
 	GENERATED_BODY()
 
 public:	
-	// Sets default values for this component's properties
 	UInventorySystemComponent();
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	friend class ATrainerCharacter;
 protected:
-	// Called when the game starts
 	virtual void BeginPlay() override;
 
 	UPROPERTY(	)
 	class ATrainerCharacter* OwnerCharacter;
 public:	
-	// Called every frame
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
-	void Interact(class AItem* ItemToAdd);
+	bool Interact(class AItem* ItemToAdd);
 
 	bool AddToInventory(FName ItemID,int32 Quantityk);
 	void RemoveFromInventory();
@@ -86,7 +84,7 @@ public:
 	UPROPERTY(EditAnywhere)
 	int32 InventorySize = 0;
 
-	UPROPERTY(VisibleAnywhere)
+	UPROPERTY(VisibleAnywhere, ReplicatedUsing = OnRep_Content)
 	TArray<FInventorySlotInfo> Content;
 
 	UPROPERTY(EditAnywhere)
@@ -97,4 +95,10 @@ public:
 	bool BuildInventoryDisplayInfo(const FInventorySlotInfo& SlotInfo, FInventoryDisplayInfo& OutDisplayInfo) const;
 	TArray<FInventoryDisplayInfo> GetThrowableDisplayItems() const;
 	TArray<FInventoryDisplayInfo> GetInventoryDisplayItems() const;
+	
+private:
+	UFUNCTION()
+	void OnRep_Content();
+
+	bool TryInsert(FName ItemID, int32 Quantity, AItem* PickupActor);
 };

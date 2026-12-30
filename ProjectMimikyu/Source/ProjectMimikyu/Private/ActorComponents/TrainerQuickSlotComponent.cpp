@@ -35,18 +35,28 @@ void UTrainerQuickSlotComponent::InitializeQuickSlots(ATrainerCharacter* InOwner
 	}
 
 	InventorySystem = OwnerCharacter->GetInventorySystem();
+
+	if (IsValid(TrainerPlayerState.Get()))
+	{
+		TrainerPlayerState->OnPartyInfoUpdatedDelegate.RemoveAll(this);
+	}
+
 	TrainerPlayerState = OwnerCharacter->GetPlayerState<ATrainerPlayerState>();
 
 	if (TrainerPlayerState)
 	{
 		RefreshPartyInfo(TrainerPlayerState->GetCurrentPokemonParty());
-	
-		TrainerPlayerState->OnPartyInfoUpdatedDelegate.AddLambda(
+
+		TrainerPlayerState->OnPartyInfoUpdatedDelegate.AddWeakLambda(this,
 			[this](const TArray<FPokemonInfo>& NewPartyInfo)
 			{
 				RefreshPartyInfo(NewPartyInfo);
 			}
 		);
+	}
+	else if (CachedPartyInfo.Num() > 0)
+	{
+		RefreshPartyInfo({});
 	}
 
 	if (InventorySystem)

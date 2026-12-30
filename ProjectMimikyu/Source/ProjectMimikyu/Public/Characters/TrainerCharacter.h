@@ -92,6 +92,7 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void UnPossessed() override;
 	virtual void OnRep_Controller() override;
+	virtual void OnRep_PlayerState() override;
 	virtual void Tick(float DeltaTime) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -99,6 +100,8 @@ protected:
 	// Input handlers
 	void Move(const FInputActionValue& Value);
 	void Look(const FInputActionValue& Value);
+	bool bPickupSentForPress = false;
+	void BeginPickupInput() { bPickupSentForPress = false; }
 	void Pickup();
 	void TargetAndEngage();
 
@@ -132,6 +135,9 @@ protected:
 
 private:
 	// Server RPCs
+	UFUNCTION(Server,Reliable)
+	void ServerRequestPickup(AItem* RequestedItem);
+
 	UFUNCTION(Server, Reliable)
 	void ServerSetPokemon(APokemon_Parent* LeadPokemon);
 

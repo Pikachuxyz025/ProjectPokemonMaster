@@ -44,6 +44,7 @@
 #include "InputAction.h"
 #include "Net/UnrealNetwork.h"
 #include "Navigation/CrowdManager.h"	
+#include "Items/Item.h"
 #include "Items/PokeBall.h"
 #include "GameplayTags/PokemonGameplayTags.h"
 #include "Debugging/PokemonDebugLibrary.h"
@@ -314,6 +315,18 @@ void ATrainerCharacter::UnPossessed()
 	ClearDodgeInputs();
 	StopTrackingHeldDefense(TEXT("TrainerUnpossessed"));
 	Super::UnPossessed();
+}
+
+void ATrainerCharacter::OnRep_PlayerState()
+{
+	Super::OnRep_PlayerState();
+	TrainerPlayerState = GetPlayerState<ATrainerPlayerState>();
+
+	if (IsValid(QuickSlotComponent.Get()))
+	{
+		// The owning client can recieve its party before this pawn gets its PlayerState.
+		QuickSlotComponent->InitializeQuickSlots(this);
+	}
 }
 
 void ATrainerCharacter::OnRep_Controller()
@@ -1106,6 +1119,7 @@ void ATrainerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 		// Looking
 		PokemonInput->BindAction(LookAction, ETriggerEvent::Triggered, this, &ATrainerCharacter::Look);
 
+		PokemonInput->BindAction(IA_Pickup, ETriggerEvent::Started, this, &ATrainerCharacter::BeginPickupInput);
 		PokemonInput->BindAction(IA_Pickup, ETriggerEvent::Triggered, this, &ATrainerCharacter::Pickup);
 		PokemonInput->BindAction(IA_ThrowPokeball, ETriggerEvent::Completed, this, &ATrainerCharacter::ThrowQuickSlotInput);
 		//PokemonInput->BindAction(IA_Throw, ETriggerEvent::Completed, this, &ATrainerCharacter::CatchPokemon);
@@ -1729,7 +1743,8 @@ void ATrainerCharacter::ThrowSelectedInventoryItemInput()
 
 	if (!QuickSlotComponent->HasSelectedThrowableItem())
 	{
-		UE_LOG(LogTemp, Display, TEXT("ThrowSelectedInventoryItemInput failed: No throwable item in selected Quick Slot"));
+		UE_LOG(LogTemp, Display, TEXT("ThrowSelectedInventoryItemInput failed: No throwable item in selected Quick Slot %s"),
+			*DescribeMoveInputPeer(*this));
 		return;
 	}
 
@@ -1789,11 +1804,11 @@ void ATrainerCharacter::ThrowSelectedPokemonInput()
 	{
 		UE_LOG(LogTemp, Display, TEXT(
 			"ThrowSelectedPokemonInput failed: "
-			"No Pokemon in selected Quick Slot"
-		)
-		);
+			"No Pokemon in selected Quick Slot %s"),
+			*DescribeMoveInputPeer(*this));
 		return;
 	}
+
 
 	const FVector SpawnLocation = GetActorLocation() + GetActorForwardVector() * PokeballSpawnForwardOffset + FVector::UpVector * PokeballSpawnUpOffset;
 
@@ -1821,21 +1836,27 @@ void ATrainerCharacter::ServerThrowSelectedInventoryItem_Implementation(FName It
 
 	if(!ItemInfo)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[TrainerCharacter] ServerThrowSelectedItem failed: Could not find item info for %s."), *ItemID.ToString());
+		UE_LOG(LogTemp, Warning, TEXT("[TrainerCharacter] ServerThrowSelectedItem failed: Could not find item info for %s. %s"),
+			*ItemID.ToString(), *DescribeMoveInputPeer(*this));
 		return;
 	}
 
 	if (!ItemInfo->bIsThrowable || !ItemInfo->ProjectileClass)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[TrainerCharacter] ServerThrowSelectedItem failed: Item %s is not a throwable item."), *ItemID.ToString());
+		UE_LOG(LogTemp, Warning, TEXT("[TrainerCharacter] ServerThrowSelectedItem failed: Item %s is not a throwable item. %s"),
+			*ItemID.ToString(), *DescribeMoveInputPeer(*this));
 		return;
 	}
 
 	if (!InventorySystem->TryConsumeItem(ItemID, 1))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[TrainerCharacter] ServerThrowSelectedItem failed: Could not consume item %s."), *ItemID.ToString());
+		UE_LOG(LogTemp, Warning, TEXT("[TrainerCharacter] ServerThrowSelectedItem failed: Could not consume item %s. %s"), 
+			*ItemID.ToString(), *DescribeMoveInputPeer(*this));
 		return;
 	}
+
+	UE_LOG(LogTemp, Display, TEXT("[Pickup] ThrowConsumed Item=%s %s"), 
+		*ItemID.ToString(), *DescribeMoveInputPeer(*this));
 
 	FPokeballThrowRequest ThrowRequest;
 	ThrowRequest.UseMode = EPokeballUseMode::Capture;
@@ -2228,10 +2249,40 @@ void ATrainerCharacter::HandleLockOnLookInput(const FVector2D& LookAxisVector)
 
 void ATrainerCharacter::Pickup()
 {
-	if (InventorySystem&&OverlappingItem)
+	if(!IsLocallyControlled()||bPickupSentForPress||!IsValid(OverlappingItem.Get()))
 	{
-		InventorySystem->Interact(OverlappingItem);
+		return;
+	}
+
+	// Triggered may fire every frame. Send one request per press, even with network delay.
+	bPickupSentForPress = true;
+	AItem* RequestedItem = OverlappingItem.Get();
+
+	UE_LOG(LogTemp,Display,TEXT("[Pickup] Request Actor=%s %s"),
+		*GetNameSafe(RequestedItem), *DescribeMoveInputPeer(*this));
+
+	ServerRequestPickup(RequestedItem);
+
 }
+
+void ATrainerCharacter::ServerRequestPickup_Implementation(AItem* RequestedItem)
+{
+	if (!HasAuthority() || !IsValid(InventorySystem.Get()) || !IsValid(RequestedItem)
+		|| RequestedItem->IsActorBeingDestroyed() || RequestedItem->GetWorld() != GetWorld()
+		|| RequestedItem != OverlappingItem.Get() || !RequestedItem->IsOverlappingActor(this))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Pickup] Rejected Actor=%s ServerOverlap=%s Reason=InvalidOrOutOfRange %s"),
+			*GetNameSafe(RequestedItem), *GetNameSafe(OverlappingItem.Get()), *DescribeMoveInputPeer(*this));
+
+		return;
+	}
+
+	const FString ItemName = GetNameSafe(RequestedItem);
+	const int32 Quantity = RequestedItem->GetQuantity();
+	const bool bGranted = InventorySystem->Interact(RequestedItem);
+
+	UE_LOG(LogTemp, Display, TEXT("[Pickup] ServerResult Actor=%s Quantity=%d Granted=%d %s"),
+		*ItemName, Quantity, bGranted ? 1 : 0, *DescribeMoveInputPeer(*this));
 }
 
 void ATrainerCharacter::TargetAndEngage()
