@@ -37,6 +37,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/PlayerState.h"
 #include "Input/PokemonInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
@@ -51,6 +52,27 @@
 
 
 DEFINE_LOG_CATEGORY(LogTemplateCharacter);
+
+namespace
+{
+	FString DescribeMoveInputPeer(const ATrainerCharacter& Trainer)
+	{
+		const TCHAR* Net = TEXT("Unknown");
+		switch (Trainer.GetNetMode())
+		{
+		case NM_Standalone: Net = TEXT("Standalone"); break;
+		case NM_ListenServer: Net = TEXT("ListenServer"); break;
+		case NM_DedicatedServer: Net = TEXT("DedicatedServer"); break;
+		case NM_Client: Net = TEXT("Client"); break;
+		default:break;
+		}
+
+		const APlayerState* State = Trainer.GetPlayerState();
+		return FString::Printf(TEXT("Net=%s Local=%d PlayerId=%d Trainer=%s"),
+			Net, Trainer.IsLocallyControlled() ? 1 : 0,
+			IsValid(State) ? State->GetPlayerId() : INDEX_NONE, *GetNameSafe(&Trainer));
+	}
+}
 
 namespace PokemonAimDiagnostics
 {
@@ -1117,6 +1139,10 @@ void ATrainerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 
 void ATrainerCharacter::SelectMove(int32 MoveIndex)
 {
+	UE_LOG(LogTemp, Verbose, TEXT("[MoveInput] LocalAttempt Slot=%d MenuOpen=%d Pokemon=%s %s"),
+		MoveIndex, bAreMovesSelectable ? 1 : 0, *GetNameSafe(CurrentPokemon.Get()),
+		*DescribeMoveInputPeer(*this));
+
 	if (!IsLocallyControlled() || bEndingMoveInput || bRetiringMoveInput || !bAreMovesSelectable
 		|| MoveIndex < 0 || MoveInputs.Contains(MoveIndex)
 		|| NextMoveActivation == MAX_int64)
@@ -1147,8 +1173,8 @@ void ATrainerCharacter::SelectMove(int32 MoveIndex)
 	BeginWatchingCommandFocus();
 
 	UE_LOG(LogTemp, Display,
-		TEXT("[SelectMove | MoveInput] LocalPress Pokemon=%s Slot=%d Activation=%lld"),
-		*GetNameSafe(PressedPokemon), MoveIndex, Input.Activation);
+		TEXT("[SelectMove | MoveInput] LocalPress Pokemon=%s Slot=%d Activation=%lld %s"),
+		*GetNameSafe(PressedPokemon), MoveIndex, Input.Activation,*DescribeMoveInputPeer(*this));
 
 	// Part 4A preserves the current attack route.
 	ServerCallCommand(PressedPokemon,MoveIndex, Input.Activation,AimData);
@@ -1163,9 +1189,9 @@ void ATrainerCharacter::EndMoveInput(int32 MoveIndex, FName Reason)
 	}
 
 	UE_LOG(LogTemp, Display,
-		TEXT("[EndMoveInput | MoveInput] LocalEnd Pokemon=%s Slot=%d Activation=%lld Reason=%s MenuOpen=%d"),
+		TEXT("[EndMoveInput | MoveInput] LocalEnd Pokemon=%s Slot=%d Activation=%lld Reason=%s MenuOpen=%d %s"),
 		*GetNameSafe(Input.Pokemon.Get()), MoveIndex, Input.Activation,
-		*Reason.ToString(), bAreMovesSelectable ? 1 : 0);
+		*Reason.ToString(), bAreMovesSelectable ? 1 : 0, *DescribeMoveInputPeer(*this));
 
 	// Every latched slot sends an end. Only the server knows which move was installed.
 	if (!bEndingMoveInput && IsLocallyControlled() && Input.Pokemon.IsValid())
@@ -1303,10 +1329,10 @@ void ATrainerCharacter::ServerCallCommand_Implementation(APokemon_Parent* Expect
 		return;
 	}
 
-	const auto Reject = [MoveIndex, Activation](const TCHAR* Why)
+	const auto Reject = [this,MoveIndex, Activation](const TCHAR* Why)
 		{
-			UE_LOG(LogTemp, Display, TEXT("[MoveInput] ServerReject Slot=%d Activation=%lld Reason=%s"),
-				MoveIndex, Activation, Why);
+			UE_LOG(LogTemp, Display, TEXT("[MoveInput] ServerReject Slot=%d Activation=%lld Reason=%s %s"),
+				MoveIndex, Activation, Why, *DescribeMoveInputPeer(*this));
 		};
 
 
@@ -1325,8 +1351,8 @@ void ATrainerCharacter::ServerCallCommand_Implementation(APokemon_Parent* Expect
 	// Consume even a rejected press. Replaying it after the situation changes must do nothing.
 	LastPress = Activation;
 
-	UE_LOG(LogTemp, Display, TEXT("[ServerCallCommand | MoveInput] ServerPress Pokemon=%s Slot=%d Activation=%lld"),
-		*GetNameSafe(ExpectedPokemon), MoveIndex, Activation);
+	UE_LOG(LogTemp, Display, TEXT("[ServerCallCommand | MoveInput] ServerPress Pokemon=%s Slot=%d Activation=%lld %s"),
+		*GetNameSafe(ExpectedPokemon), MoveIndex, Activation, *DescribeMoveInputPeer(*this));
 
 	if (bRetiringMoveInput || !IsValid(ExpectedPokemon) || ExpectedPokemon != CurrentPokemon.Get()
 		|| ExpectedPokemon->IsActorBeingDestroyed() || !ExpectedPokemon->IsOwnedByTrainer(this))
@@ -1335,7 +1361,7 @@ void ATrainerCharacter::ServerCallCommand_Implementation(APokemon_Parent* Expect
 		return;
 	}
 	const auto* Presence = ExpectedPokemon->GetFieldPresenceComponent();
-	if((Presence&&Presence->IsPreparedForFieldRemoval())||!ExpectedPokemon->CanAct())
+	if ((Presence && Presence->IsPreparedForFieldRemoval()) || !ExpectedPokemon->CanAct())
 	{
 		Reject(TEXT("PokemonUnavailable"));
 		return;
@@ -1469,8 +1495,8 @@ void ATrainerCharacter::ServerEndMoveInput_Implementation(APokemon_Parent* Expec
 		return;
 	}
 
-	UE_LOG(LogTemp, Display, TEXT("[MoveInput] ServerEnd Pokemon=%s Slot=%d Activation=%lld"),
-		*GetNameSafe(ExpectedPokemon), MoveIndex, Activation);
+	UE_LOG(LogTemp, Display, TEXT("[MoveInput] ServerEnd Pokemon=%s Slot=%d Activation=%lld %s"),
+		*GetNameSafe(ExpectedPokemon), MoveIndex, Activation, *DescribeMoveInputPeer(*this));
 
 	// A newer rejected press can coexist with an older live hold. Match the live record.
 	if (UPokemonIntentSequenceComponent* Intent = ExpectedPokemon->GetIntentSequenceComponent())
