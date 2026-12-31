@@ -27,6 +27,7 @@
 #include "DataAssets/PokemonMoveDataAsset.h"
 #include "DataAssets/PokemonDataAsset.h"
 #include "Interfaces/PokemonCombatInterface.h"
+#include "Player/TrainerPlayerState.h"
 
 namespace PokemonAttackTests
 {
@@ -1311,7 +1312,7 @@ ATTACK_TEST(HeldRepeatOptIn)
 	return true;
 }
 
-//Send a duplicate commit and press. Verify one activation, 
+// Send a duplicate commit and press. Verify one activation, 
 // three attempts, one GUID, matching aim and elapsed cost down to the last partial interval.
 ATTACK_TEST(HeldRepeatCadenceAndRelease)
 {
@@ -1463,6 +1464,54 @@ ATTACK_TEST(HeldRepeatRefillDuringExhaustion)
 	TestEqual(TEXT("Refill cannot rescue an exhausted hold"), F.Probe->Pulses.Num(), 1);
 	TestFalse(TEXT("No stale hold"), F.Intent->HasHeldMove());
 	TestEqual(TEXT("One completion"), F.CommandResults, 1);
+	return true;
+}
+
+// Recall before the first scheduled debit. Party storage must include the 
+// fractional charge made by EndAbility, even if a callback requests recall again.
+ATTACK_TEST(HeldRepeatRecallSettlement)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this) || !F.PressRepeater()) return false;
+
+	auto* State = F.TestWorld.GetTestWorld()->SpawnActor<ATrainerPlayerState>();
+	auto* CachedState = FindFProperty<FObjectProperty>(F.TrainerPawn->GetClass(), TEXT("TrainerPlayerState"));
+	auto* Party = FindFProperty<FArrayProperty>(ATrainerPlayerState::StaticClass(), TEXT("CurrentPartyInfo"));
+	auto* Recall = F.TrainerPawn->FindFunction(TEXT("ServerRequestReturnCurrentPokemon"));
+
+	if (!TestNotNull(TEXT("Trainer state"), State) || !TestNotNull(TEXT("Cached state"), CachedState)
+		|| !TestNotNull(TEXT("Party array"), Party) || !TestNotNull(TEXT("Return RPC"), Recall)) return false;
+
+	// Seed one slot without requiring a species data asset or UI for this native pawn.
+	CachedState->SetObjectPropertyValue_InContainer(F.TrainerPawn, State);
+	FScriptArrayHelper Slots(Party, Party->ContainerPtrToValuePtr<void>(State));
+	Slots.AddValue();
+	State->PokemonIsOut(F.Pokemon);
+
+	const double Elapsed = F.AdvanceFrames(2, 0.01f);
+	if (!TestTrue(TEXT("Between payments"), Elapsed > 0.0 && Elapsed < 0.05)
+		|| !TestEqual(TEXT("Only base paid before recall"), F.Stamina(), 90.f)) return false;
+
+	bool bNested = false;
+
+	const auto Hook = F.Intent->OnIntentResolved.AddLambda([&](const FPokemonIntentSequence&)
+	{
+		if (bNested) return;
+		bNested = true;
+		F.TrainerPawn->ProcessEvent(Recall, nullptr);
+		TestTrue(TEXT("Only outer recall may save"), State->GetCurrentPokemonInfo().PartyMode == EPartyStatus::EPS_Out);
+	});
+	F.TrainerPawn->ProcessEvent(Recall, nullptr);
+	F.Intent->OnIntentResolved.Remove(Hook);
+	TestTrue(TEXT("Nested recall attempted"), bNested);
+	F.CheckForcedStop(TEXT("PokemonChanged"));
+	const auto Saved = State->GetCurrentPokemonInfo();
+	TestTrue(TEXT("Member returned"), Saved.PartyMode == EPartyStatus::EPS_Ready);
+	const float Balance = Saved.GetStoredAttributeValue(FGameplayTag::RequestGameplayTag(TEXT("Attributes.Vital.Stamina")));
+	const float Expected = 90.f - 8.f * static_cast<float>(Elapsed);
+	TestTrue(TEXT("Party includes final debit"), FMath::IsNearlyEqual(Balance, Expected, 0.002f));
+	TestTrue(TEXT("Actor and party agree"), FMath::IsNearlyEqual(Balance, F.Stamina(), 0.002f));
+	TestEqual(TEXT("Recall emits no extra pulse"), F.Probe->Pulses.Num(), 1);
 	return true;
 }
 

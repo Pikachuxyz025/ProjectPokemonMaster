@@ -409,7 +409,7 @@ void ATrainerCharacter::ServerRequestCatchPokemon_Implementation(FVector TraceSt
 
 void ATrainerCharacter::ServerRequestReturnCurrentPokemon_Implementation()
 {
-	if (!HasAuthority())
+	if (!HasAuthority()||bRetiringMoveInput)
 	{
 		return;
 	}
@@ -430,10 +430,23 @@ void ATrainerCharacter::ServerRequestReturnCurrentPokemon_Implementation()
 
 	APokemon_Parent* PokemonToReturn = CurrentPokemon;
 
+	// Retiring a held move settles the time since its last stamina tick.
+	// Block nested recalls and new input while callbacks run and the party saves.
+	TGuardValue<bool> Retiring(bRetiringMoveInput, true);
+	RevokeCurrentHeldMove(TEXT("PokemonChanged"));
+
+	if(!IsValid(this)||IsActorBeingDestroyed()||!IsValid(PokemonToReturn)
+		||PokemonToReturn->IsActorBeingDestroyed()||CurrentPokemon.Get()!=PokemonToReturn
+		|| !PokemonToReturn->IsOwnedByTrainer(this))
+	{
+		return;
+	}
+
 	if (ATrainerPlayerState* TPS = GetTPS())
 	{
 		TPS->PokemonReturned(PokemonToReturn);
 	}
+
 
 	AssignCurrentPokemon(nullptr);
 	PokemonASC = nullptr;
