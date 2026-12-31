@@ -128,7 +128,10 @@ bool UPokemonDamageGameplayAbilities::PayHeldTime(double Now)
 	}
 
 	const float Available = Stamina->GetStamina();
-	if (!FMath::IsFinite(Available) || Available <= 0.f)
+	// A valid empty pool must reach TakeDebit so it can latch exhaustion.
+	// Both getters also return zero when the attribute set is missing.
+	if (!FMath::IsFinite(Available) || Available < 0.f
+		|| (Available == 0.f && Stamina->GetMaxStamina() <= 0.f))
 	{
 		return false;
 	}
@@ -253,5 +256,5 @@ void UPokemonDamageGameplayAbilities::RetireHeldMove(FGuid Id)
 bool UPokemonDamageGameplayAbilities::EmitHeldPulse_Implementation(FGuid CommandId, int32 PulseIndex, FVector TargetLocation)
 {
 	// Fail closed. An opt-in move must supply its own synchronous emission.
-	return true;
+	return false;
 }
