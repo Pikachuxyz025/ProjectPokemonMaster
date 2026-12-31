@@ -11,6 +11,14 @@ class UPokemonAttackAutomationAbility;
 // exercised by these probes belongs to the production components.
 enum class EPokemonAttackTestMode { Hold, SynchronousMiss, RejectCommit, CommitAndHold };
 
+struct FPokemonPulseObersvation
+{
+	FGuid CommandId;
+	int32 Index;
+	FVector TargetLocation;
+	double Time;
+};
+
 UCLASS(Transient, NotBlueprintable)
 class UPokemonAttackAutomationProbe : public UActorComponent
 {
@@ -21,6 +29,9 @@ public:
 
 	int32 Activations = 0;
 	int32 LegacyEnds = 0;
+
+	TArray<FPokemonPulseObersvation> Pulses;
+	int32 RejectPulse = INDEX_NONE;
 
 	bool bOwnedBeforeActivation = false;
 	bool bEndOnImpact = false;
@@ -61,4 +72,7 @@ class UPokemonRangedAutomationAbility : public UPokemonAttackAutomationAbility
 
 public:
 	UPokemonRangedAutomationAbility();
+
+protected:
+	virtual bool EmitHeldPulse_Implementation(FGuid CommandId, int32 PulseIndex, FVector TargetLocation) override;
 };

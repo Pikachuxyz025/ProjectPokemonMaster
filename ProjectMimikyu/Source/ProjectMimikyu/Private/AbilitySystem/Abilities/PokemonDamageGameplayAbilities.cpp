@@ -95,6 +95,15 @@ FDamageEffectParams UPokemonDamageGameplayAbilities::MakeDamageEffectParamsFromC
 
 void UPokemonDamageGameplayAbilities::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled)
 {
+	if(bRetiringHeldMove)
+	{
+		return;
+	}
+	if (HeldRunId.IsValid() && IsEndAbilityValid(Handle, ActorInfo))
+	{
+		RetireHeldMove(GetSequencedCommandId());
+	}
+
 	StopAirborneWhiffRecovery();
 
 	// Recovery may already have released its landing intent and
@@ -1108,6 +1117,11 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 			return false;
 		}
 
+		if (HeldAttemptId == CommitID)
+		{
+			return !bRetiringHeldMove && HeldRunId == CommitID && CommittedHeldCommandId == CommitID;
+		}
+
 		if (CommittedHeldCommandId == CommitID)
 		{
 			return true;
@@ -1118,7 +1132,8 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 	const FGameplayTag CurrentCooldownTag = GetCooldownTag();
 	if (CurrentCooldownTag.IsValid() && ASC->HasMatchingGameplayTag(CurrentCooldownTag))
 	{
-		UE_LOG(LogTemp, Display, TEXT("CommitPokemonMove blocked: [%s] is on cooldown with tag [%s]."), *CurrentCooldownTag.ToString(), *GetNameSafe(this));
+		UE_LOG(LogTemp, Display, TEXT("CommitPokemonMove blocked: [%s] is on cooldown with tag [%s]."), 
+			*CurrentCooldownTag.ToString(), *GetNameSafe(this));
 		RecordSequencedActivationFailure(TEXT("CommitMoveOnCooldown"));
 		return false;
 	}
@@ -1132,6 +1147,15 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 
 		RecordSequencedActivationFailure(TEXT("CommitCostRejected"));
 		return false;
+	}
+
+	if (IsHeldMoveExecution())
+	{
+		auto* Move = Cast<UPokemonMoveDataAsset>(GetSourceObject(CurrentSpecHandle, ActorInfo));
+		if (Move && Move->bRepeatWhileHeld)
+		{
+			return CommitRepeatingMove(CommitID, Move);
+		}
 	}
 
 	// Mark the paid activation before cost or cooldown callbacks can re-enter it.

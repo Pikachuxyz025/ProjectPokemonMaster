@@ -138,6 +138,7 @@ public:
 	FGameplayTag Abilities_Upgrades;
 
 	FGameplayTag Abilities_IronDefense;
+	FGameplayTag Abilities_TestMove;
 	FGameplayTag Abilities_FlashCannon;
 	FGameplayTag Abilities_MachPunch;
 	FGameplayTag Abilities_QuickAttack;

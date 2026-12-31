@@ -7,11 +7,14 @@
 #include "Characters/CharacterTypes.h"
 #include "Combat/PokemonImpactTypes.h"
 #include "Combat/PokemonExecutionTypes.h"
+#include "Combat/PokemonHeldMoveClock.h"
 #include "GameplayTags/PokemonGameplayTags.h"
 #include "Combat/PokemonMeleeContact.h"
 #include "PokemonDamageGameplayAbilities.generated.h"
 
 class UAT_TickTask;
+class UPokemonMoveDataAsset;
+class UPokemonStaminaComponent;
 
 UCLASS()
 class PROJECTMIMIKYU_API UPokemonDamageGameplayAbilities : public UPokemonGameplayAbilities
@@ -177,6 +180,11 @@ public:
 
 protected:
 
+	// One synchronous, authority-only emission. Return false to stop on failure.
+	UFUNCTION(BlueprintNativeEvent, BlueprintAuthorityOnly, Category = "Combat|Held")
+	bool EmitHeldPulse(FGuid CommandId, int32 PulseIndex, FVector TargetLocation);
+	virtual bool EmitHeldPulse_Implementation(FGuid CommandId, int32 PulseIndex, FVector TargetLocation);
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
 	TSubclassOf<UGameplayEffect> DamageEffectClass;
 
@@ -196,6 +204,21 @@ private:
 	FGameplayTag GetCooldownTag() const;
 
 	FGuid CommittedHeldCommandId;
+
+	bool CommitRepeatingMove(FGuid Id, UPokemonMoveDataAsset* Move);
+	bool ResolveHeldAim(FVector& Location) const;
+	bool PayHeldTime(double Now);
+	void TickHeldMove(FGuid Id);
+	void RetireHeldMove(FGuid Id);
+	void StopHeldMove(FGuid Id, FName Reason, bool bFailed);
+
+	FGuid HeldAttemptId;
+	FGuid HeldRunId;
+	FGuid HeldSpendToken;
+	TWeakObjectPtr<UPokemonStaminaComponent> HeldStamina;
+	FTimerHandle HeldMoveTimer;
+	FPokemonHeldMoveClock HeldClock;
+	bool bRetiringHeldMove = false;
 
 	FGuid LastReportedWhiffCommandId;
 	FGuid RecoveryCommandId;

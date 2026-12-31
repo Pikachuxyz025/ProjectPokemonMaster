@@ -14,7 +14,9 @@
 #include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "ActorComponents/PokemonCombatStateComponent.h"
 #include "ActorComponents/PokemonIncapacitationComponent.h"
+#include "ActorComponents/PokemonStaminaComponent.h"
 #include "GameplayTags/PokemonCombatGameplayTags.h"
+#include "GameplayEffectTypes.h"
 #include "AIControllers/PokemonAIController.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BehaviorTree/BlackboardData.h"
@@ -356,6 +358,45 @@ namespace PokemonAttackTests
 				&& RequireActiveAbility()
 				&& Test.TestTrue(TEXT("Commited hold"), Probe->bCommitSucceeded && Intent->HasHeldMove())
 				&& Test.TestEqual(TEXT("One initial debit"), RemainingPP(), 2);
+		}
+
+		bool PrepareRepeater(FAutomationTestBase& Test)
+		{
+			if (!PrepareHeldProjectile(Test)) return false;
+			Move->bRepeatWhileHeld = true;
+			Move->HeldPulseInterval = 0.25f;
+			Move->HeldMaxDuration = 3.f;
+			Move->SustainedStaminaCostPerSecond = 8.f;
+			return Test.TestEqual(TEXT("Initial stamina"),Stamina(), 100.f);
+		}
+
+		bool PressRepeater(int64 Activation = 1)
+		{
+			const int32 Before = Probe->Pulses.Num();
+			return SendMoveEdge(Target.TargetLocation, Activation, true)
+				&& RequireActiveAbility()
+				&& TestContext->TestTrue(TEXT("Paid held command"), Probe->bCommitSucceeded && Intent->HasHeldMove())
+				&& TestContext->TestEqual(TEXT("One immediate pulse"), Probe->Pulses.Num(), Before + 1)
+				&& TestContext->TestEqual(TEXT("New pulse sequence starts at zero"), Probe->Pulses.Last().Index, 0);
+		}
+
+		float Stamina() const
+		{
+			return Pokemon->GetStaminaComponent()->GetStamina();
+		}
+
+		double AdvanceFrames(int32 Frames, float Step = 0.01f)
+		{
+			const double Start = TestWorld.GetTestWorld()->GetTimeSeconds();
+			for (int32 Frame = 0; Frame < Frames; ++Frame)
+			{
+				if (!TestWorld.TickTestWorld(Step))
+				{
+					TestContext->AddError(TEXT("Unable to tick the held move test world"));
+					break;
+				}
+			}
+			return TestWorld.GetTestWorld()->GetTimeSeconds() - Start;
 		}
 
 		void CheckForcedStop(FName Reason)
@@ -1248,6 +1289,278 @@ ATTACK_TEST(HeldDeferredInterruption)
 	TestTrue(TEXT("Replacement survives late release"), F.Intent->HasHeldMove());
 	F.SendMoveEdge(F.Target.TargetLocation, 3, false);
 	TestEqual(TEXT("Replacement paid once"), F.RemainingPP(), 2);
+	return true;
+}
+
+// Held Repeat Tests
+
+// Set a drain rate on a move with repetition disabled. 
+// Expect one regular payment, no pulses and no continuing drain.
+ATTACK_TEST(HeldRepeatOptIn)
+{
+	FFixture F;
+	if (!F.PrepareHeldProjectile(*this)) return false;
+	F.Move->SustainedStaminaCostPerSecond = 8.f;
+	if (!F.SendMoveEdge(F.Target.TargetLocation, 1, true) || !F.RequireActiveAbility()) return false;
+	F.AdvanceFrames(60);
+	TestTrue(TEXT("Original hold remains active"), F.Intent->HasHeldMove());
+	TestEqual(TEXT("No pulses without repeat flag"), F.Probe->Pulses.Num(), 0);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	TestEqual(TEXT("Only base stamina"), F.Stamina(), 90.f);
+	TestEqual(TEXT("One PP"), F.RemainingPP(), 2);
+	return true;
+}
+
+//Send a duplicate commit and press. Verify one activation, 
+// three attempts, one GUID, matching aim and elapsed cost down to the last partial interval.
+ATTACK_TEST(HeldRepeatCadenceAndRelease)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this) || !F.PressRepeater()) return false;
+	const FGuid CommandId = F.Command->GetActiveTrainerCommandId();
+	TestTrue(TEXT("Second commit sees the first payment"), F.Probe->Ability->CommitPokemonMove());
+	F.SendMoveEdge(F.Target.TargetLocation, 1, true);
+	TestEqual(TEXT("One immediate base cost"), F.Stamina(), 90.f);
+	double Elapsed = F.AdvanceFrames(19);
+	TestEqual(TEXT("No duplicate initial or early pulse"), F.Probe->Pulses.Num(), 1);
+	Elapsed += F.AdvanceFrames(47);
+	Elapsed += F.AdvanceFrames(1, 0.007f);
+	const auto& Pulses = F.Probe->Pulses;
+	if (!TestEqual(TEXT("Initial plus two repeats"), Pulses.Num(), 3)) return false;
+	for (int32 I = 0; I < Pulses.Num(); ++I)
+	{
+		TestEqual(TEXT("Contiguous pulse index"), Pulses[I].Index, I);
+		TestEqual(TEXT("Original command"), Pulses[I].CommandId, CommandId);
+		TestEqual(TEXT("Resolved aim"), Pulses[I].TargetLocation, F.Target.TargetLocation);
+		if (I) TestTrue(TEXT("Minimum spacing"), Pulses[I].Time - Pulses[I - 1].Time >= 0.2499);
+	}
+	TestEqual(TEXT("One GAS activation"), F.Probe->Activations, 1);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	F.CheckForcedStop(TEXT("InputEnded"));
+	TestEqual(TEXT("Only the initial PP"), F.RemainingPP(), 2);
+	const float Final = F.Stamina();
+	TestTrue(TEXT("Includes the partial interval at release"),
+		FMath::IsNearlyEqual(static_cast<double>(Final), 90.0 - 8.0 * Elapsed, 0.002));
+	F.AdvanceFrames(40);
+	TestEqual(TEXT("No late callback"), Pulses.Num(), 3);
+	TestEqual(TEXT("No drain after release"), F.Stamina(), Final);
+	return true;
+}
+
+// Advance through multiple due intervals in one world tick.
+// Expect a single additional emission and an elapsed-time charge.
+ATTACK_TEST(HeldRepeatHitch)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this)) return false;
+	F.Move->HeldPulseInterval = 0.1f;
+	if (!F.PressRepeater()) return false;
+	const double Warmup = F.AdvanceFrames(1);
+	const double Hitch = F.AdvanceFrames(1, 0.375f);
+	TestTrue(TEXT("Hitch crossed multiple intervals"), Hitch > 0.2);
+	TestEqual(TEXT("One new pulse during the hitch"), F.Probe->Pulses.Num(), 2);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	TestTrue(TEXT("Hitch paid once by elapsed time"),
+		FMath::IsNearlyEqual(static_cast<double>(F.Stamina()), 90.0 - 8.0 * (Warmup + Hitch), 0.002));
+	return true;
+}
+
+// Reject invalid spacing and a foreign regeneration token before either resource is spent.
+// Then permit a clean retry.
+ATTACK_TEST(HeldRepeatAdmission)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this)) return false;
+	F.Move->HeldPulseInterval = 0.f;
+	F.SendMoveEdge(F.Target.TargetLocation, 1, true);
+	TestFalse(TEXT("Invalid interval leaves no reservation"), F.Command->IsCommandActive() || F.Intent->HasHeldMove());
+	F.Move->HeldPulseInterval = 0.25f;
+	auto* Stamina = F.Pokemon->GetStaminaComponent();
+	const FGuid Token = Stamina->BeginSustainedSpending(F.Probe);
+	if (!TestTrue(TEXT("Another spender owns the lease"), Token.IsValid())) return false;
+	F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+	TestTrue(TEXT("Original lease preserved"), Stamina->IsSustainedSpending(Token));
+	Stamina->EndSustainedSpending(Token);
+	TestFalse(TEXT("Busy lease leaves no reservation"), F.Command->IsCommandActive() || F.Intent->HasHeldMove());
+	TestEqual(TEXT("Neither attempt emitted"), F.Probe->Pulses.Num(), 0);
+	TestEqual(TEXT("No PP billed"), F.RemainingPP(), 3);
+	TestEqual(TEXT("No stamina billed"), F.Stamina(), 100.f);
+	if (!F.PressRepeater(3)) return false;
+	F.SendMoveEdge(F.Target.TargetLocation, 3, false);
+	return true;
+}
+
+// End at the half-second deadline ahead of a coincident pulse. 
+// Leave 86 stamina and one completed parent.
+ATTACK_TEST(HeldRepeatDeadline)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this)) return false;
+	F.Move->HeldMaxDuration = 0.5f;
+	if (!F.PressRepeater()) return false;
+	F.AdvanceFrames(75);
+	TestEqual(TEXT("No emission at the deadline"), F.Probe->Pulses.Num(), 2);
+	TestEqual(TEXT("Natural command end"), F.LastCommandOutcome, EPokemonAttackExecutionOutcome::Completed);
+	TestEqual(TEXT("Parent completed"), F.LastResult.State, EPokemonIntentSequenceState::Succeeded);
+	TestTrue(TEXT("Cost capped at duration"), FMath::IsNearlyEqual(F.Stamina(), 86.f, 0.002f));
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	TestEqual(TEXT("Late release is inert"), F.IntentResults, 1);
+	return true;
+}
+
+// Consume the last PP, modify the live data asset and verify that the existing activation retains its
+// captured rate and spacing. Reject a new press with no PP.
+ATTACK_TEST(HeldRepeatLastPP)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this)) return false;
+	auto* Moves = F.Pokemon->GetMovesetComponent();
+	if (!TestTrue(TEXT("Arrange the final PP"), Moves->ConsumePowerPoint(F.Move)
+		&& Moves->ConsumePowerPoint(F.Move) && F.RemainingPP() == 1)) return false;
+
+	if (!F.PressRepeater()) return false;
+	TestEqual(TEXT("The press used the last PP"), F.RemainingPP(), 0);
+	F.Move->HeldPulseInterval = 1.f;
+	F.Move->SustainedStaminaCostPerSecond = 20.f;
+	const double Elapsed = F.AdvanceFrames(38);
+	TestEqual(TEXT("Paid hold retains its original interval"), F.Probe->Pulses.Num(), 2);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	TestTrue(TEXT("Paid hold retains its original rate"),
+		FMath::IsNearlyEqual(static_cast<double>(F.Stamina()), 90.0 - 8.0 * Elapsed, 0.002));
+	const float Balance = F.Stamina();
+	F.SendMoveEdge(F.Target.TargetLocation, 2, true);
+	TestFalse(TEXT("A new press needs PP"), F.Intent->HasHeldMove());
+	TestEqual(TEXT("Only one activation"), F.Probe->Activations, 1);
+	TestEqual(TEXT("Rejected press costs nothing"), F.Stamina(), Balance);
+	return true;
+}
+
+// Refill to 70 from inside a stamina listener. The old command must finish and
+// leave the entire refill untouched.
+ATTACK_TEST(HeldRepeatRefillDuringExhaustion)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this)) return false;
+	const auto Attribute = UPokemonBaseAttributeSet::GetStaminaAttribute();
+	F.ASC->SetNumericAttributeBase(Attribute, 11.f);
+	if (!F.PressRepeater()) return false;
+
+	bool bRefilled = false;
+	auto& Changed = F.ASC->GetGameplayAttributeValueChangeDelegate(Attribute);
+	const FDelegateHandle Hook = Changed.AddLambda([&](const FOnAttributeChangeData& Data)
+		{
+			if (!bRefilled && Data.NewValue <= KINDA_SMALL_NUMBER)
+			{
+				bRefilled = true;
+				F.ASC->SetNumericAttributeBase(Attribute, 70.f);
+			}
+		});
+	F.AdvanceFrames(40);
+	Changed.Remove(Hook);
+	TestTrue(TEXT("The empty callback ran"), bRefilled);
+	TestTrue(TEXT("No remaining debt carried into the refill"), FMath::IsNearlyEqual(F.Stamina(), 70.f, 0.002f));
+	TestEqual(TEXT("Refill cannot rescue an exhausted hold"), F.Probe->Pulses.Num(), 1);
+	TestFalse(TEXT("No stale hold"), F.Intent->HasHeldMove());
+	TestEqual(TEXT("One completion"), F.CommandResults, 1);
+	return true;
+}
+
+// Start at 12 stamina. The last 2 disappear by the second opportunity. 
+// Confirm that regeneration resumes without reactivation and a new press works.
+ATTACK_TEST(HeldRepeatExhaustion)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this)) return false;
+	F.ASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetStaminaAttribute(), 12.f);
+	if (!F.PressRepeater()) return false;
+	F.AdvanceFrames(50);
+	TestTrue(TEXT("Two stamina drained after base cost"), FMath::IsNearlyZero(F.Stamina(), 0.002f));
+	TestEqual(TEXT("Exhaustion takes priority over pulse one"), F.Probe->Pulses.Num(), 1);
+	TestEqual(TEXT("Exhaustion completes the command"), F.LastCommandOutcome, EPokemonAttackExecutionOutcome::Completed);
+	TestFalse(TEXT("Hold retired"), F.Intent->HasHeldMove());
+	F.AdvanceFrames(150, 0.02f);
+	TestTrue(TEXT("Lease released and regeneration resumed"), F.Stamina() > 10.f);
+	TestEqual(TEXT("Regeneration cannot auto-fire"), F.Probe->Pulses.Num(), 1);
+	TestEqual(TEXT("No automatic reactivation"), F.Probe->Activations, 1);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	if (!F.PressRepeater(2)) return false;
+	TestEqual(TEXT("A fresh press pays a fresh PP"), F.RemainingPP(), 1);
+	F.SendMoveEdge(F.Target.TargetLocation, 2, false);
+	return true;
+}
+
+// Release inside the attribute callback. There must be one charge, 
+// no recursive debit and no later pulse.
+ATTACK_TEST(HeldRepeatReleaseDuringSpend)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this) || !F.PressRepeater()) return false;
+	auto& Changed = F.ASC->GetGameplayAttributeValueChangeDelegate(UPokemonBaseAttributeSet::GetStaminaAttribute());
+	int32 Charges = 0;
+	const FDelegateHandle Hook = Changed.AddLambda([&](const FOnAttributeChangeData& Data)
+		{
+			if (Data.NewValue < Data.OldValue && ++Charges == 1) F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		});
+	F.AdvanceFrames(60);
+	Changed.Remove(Hook);
+	TestEqual(TEXT("Release did not bill recursively"), Charges, 1);
+	TestEqual(TEXT("Spend callback prevented later emission"), F.Probe->Pulses.Num(), 1);
+	F.CheckForcedStop(TEXT("InputEnded"));
+	return true;
+}
+
+// Rebuild the moveset under a GAS scope lock. Verify that the old hold 
+// does no work while deferred and the replacement is safe from the previous release.
+ATTACK_TEST(HeldRepeatDeferredStop)
+{
+	FFixture F;
+	if (!F.PrepareRepeater(*this) || !F.PressRepeater()) return false;
+	const FGuid Old = F.Command->GetActiveTrainerCommandId();
+	F.Probe->Ability->WithAbilityScopeLock([&]
+		{
+			F.Pokemon->GetMovesetComponent()->SetupMoveset({ F.Move });
+			const float Balance = F.Stamina();
+			F.AdvanceFrames(40);
+			TestEqual(TEXT("No pulses while GAS end waits"), F.Probe->Pulses.Num(), 1);
+			TestEqual(TEXT("No stale charges"), F.Stamina(), Balance);
+		});
+	F.CheckForcedStop(TEXT("MovesetRebuilt"));
+	if (!F.PressRepeater(2)) return false;
+	const FGuid NewId = F.Command->GetActiveTrainerCommandId();
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	F.AdvanceFrames(35);
+	TestTrue(TEXT("New command owns the next pulse"), Old != NewId && F.Probe->Pulses.Last().CommandId == NewId);
+	TestEqual(TEXT("Only replacement repeats"), F.Probe->Pulses.Num(), 3);
+	TestEqual(TEXT("Replacement paid once from rebuilt pool"), F.RemainingPP(), 2);
+	F.SendMoveEdge(F.Target.TargetLocation, 2, false);
+	return true;
+}
+
+// Reject a pulse, clear the target and replace the target with another valid point in 
+// separate runs. Each must fail once with no further PP cost.
+ATTACK_TEST(HeldRepeatExecutionFailure)
+{
+	for (int32 Scenario = 0; Scenario < 3; ++Scenario)
+	{
+		FFixture F;
+		if (!F.PrepareRepeater(*this) || !F.PressRepeater()) return false;
+		if (Scenario == 0) F.Probe->RejectPulse = 1;
+		else if (Scenario == 1) F.Command->ClearCommandTarget();
+		else
+		{
+			auto Replacement = F.Command->GetCommandTarget();
+			Replacement.TargetLocation.X += 100.f;
+			F.Command->SetCommandTarget(Replacement);
+		}
+		F.AdvanceFrames(75);
+		TestEqual(TEXT("Only valid attempts reach the callback"), F.Probe->Pulses.Num(), Scenario == 0 ? 2 : 1);
+		TestFalse(TEXT("Failed execution releases hold"), F.Intent->HasHeldMove() || F.Command->IsCommandActive());
+		TestEqual(TEXT("Failure reaches the parent"), F.LastResult.State, EPokemonIntentSequenceState::Failed);
+		TestEqual(TEXT("One command result"), F.CommandResults, 1);
+		TestEqual(TEXT("One parent result"), F.IntentResults, 1);
+		TestEqual(TEXT("No second PP on failure"), F.RemainingPP(), 2);
+	}
 	return true;
 }
 

@@ -668,7 +668,7 @@ void UPokemonGameplayAbilities::EndSequencedExecution(FGuid OwnedCommandId, bool
 	{
 		CancelAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true);
 		// Explicit owner retirement also ends an ability that opted out of GAS cancellation.
-		if (!IsActive()) return;
+		if (!IsActive() || OwnedCommandId != SequencedCommandId) return;
 	}
 	EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, bWasCancelled);
 }

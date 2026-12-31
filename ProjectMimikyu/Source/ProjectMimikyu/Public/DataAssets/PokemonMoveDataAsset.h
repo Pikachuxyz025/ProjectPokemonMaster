@@ -60,9 +60,24 @@ public:
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Command|Input")
 	bool bSupportsHeldCommand = false;
 
+	// The command route and the decision to repeat are separate opt-ins.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Command|Sustain")
+	bool bRepeatWhileHeld = false;
+
+	// Minimum seconds between emissions. A late frame never fires a backlog.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Command|Sustain",
+		meta = (EditCondition = "bRepeatWhileHeld", ClampMin = "0.05"))
+	float HeldPulseInterval = 0.25f;
+
+	// Exclusive end time measured from commit, in server game seconds.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Command|Sustain",
+		meta = (EditCondition = "bRepeatWhileHeld", ClampMin = "0.05", ClampMax = "60.0"))
+	float HeldMaxDuration = 0.f;
+
 	// Describtive bool to determine if the move can be held down to sustain the move, or if it is a one time use move.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ConsumedStamina")
 	bool bCanBeHeld = false;
+
 #pragma endregion
 
 };

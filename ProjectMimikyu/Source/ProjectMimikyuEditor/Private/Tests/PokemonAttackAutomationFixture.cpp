@@ -6,6 +6,7 @@
 #include "AbilitySystem/PokemonBaseAttributeSet.h"
 #include "AbilitySystemComponent.h"
 #include "Characters/Pokemon_Parent.h"
+#include "Engine/World.h"
 
 void UPokemonAttackAutomationProbe::LegacyEnded() { ++LegacyEnds; }
 
@@ -94,4 +95,18 @@ void UPokemonAttackAutomationAbility::WithAbilityScopeLock(TFunctionRef<void()> 
 UPokemonRangedAutomationAbility::UPokemonRangedAutomationAbility()
 {
 	MoveActionTag = FGameplayTag::RequestGameplayTag(TEXT("PokemonMoves.MoveAction.Projectile"), false);
+}
+
+bool UPokemonRangedAutomationAbility::EmitHeldPulse_Implementation(FGuid CommandId, int32 PulseIndex, FVector TargetLocation)
+{
+	auto* Pokemon = GetAvatarPokemon();
+	auto* Probe = Pokemon ? Pokemon->FindComponentByClass<UPokemonAttackAutomationProbe>() : nullptr;
+	if (!Probe||!Pokemon->GetWorld()) 
+	{
+		return false;
+	}
+
+	// Record attempts outside the ability so the assertions also work after GAS retires it.
+	Probe->Pulses.Add(FPokemonPulseObersvation{ CommandId, PulseIndex, TargetLocation, Pokemon->GetWorld()->GetTimeSeconds() });
+	return PulseIndex != Probe->RejectPulse;
 }

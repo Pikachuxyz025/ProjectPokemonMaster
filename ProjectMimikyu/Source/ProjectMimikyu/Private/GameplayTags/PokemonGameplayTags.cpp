@@ -358,6 +358,11 @@ GameplayTags.Abilities_IronDefense = UGameplayTagsManager::Get().AddNativeGamepl
 		FString("Iron Defense Ability Tag")
 	);
 
+GameplayTags.Abilities_TestMove = UGameplayTagsManager::Get().AddNativeGameplayTag(
+	FName("Abilities.TestMove"),
+	FString("Test Move Ability Tag")
+);
+
 GameplayTags.Abilities_RockSlide = UGameplayTagsManager::Get().AddNativeGameplayTag(
 	FName("Abilities.RockSlide"),
 	FString("Rock Slide Ability Tag")
