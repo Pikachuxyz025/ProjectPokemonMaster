@@ -54,12 +54,12 @@ void UMovesetComponent::SpawnWithDataMoveSet(int32 CurrentPokemonLevel, UPokemon
 		}
 	}
 
-	ReplaceMoveset(MoveTemp(Selected), false);
+	ReplaceMoveset(MoveTemp(Selected), true);
 }
 
 void UMovesetComponent::SetupMoveset(TArray<UPokemonMoveDataAsset*> NewMoveset)
 {
-	ReplaceMoveset(MoveTemp(NewMoveset), true);
+	ReplaceMoveset(MoveTemp(NewMoveset), false);
 }
 
 void UMovesetComponent::InitializeMoveRuntimeStates()
