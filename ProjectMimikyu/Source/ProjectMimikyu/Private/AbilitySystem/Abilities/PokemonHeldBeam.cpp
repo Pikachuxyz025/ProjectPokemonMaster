@@ -66,7 +66,7 @@ namespace PokemonHeldBeam
 		{
 			return nullptr;
 		}
-		const FHitResult& First = (bBlock || Block.Time <= Body.Time) ? Block : Body;
+		const FHitResult& First = (bBlock &&(!bBody || Block.Time <= Body.Time)) ? Block : Body;
 		End = First.bStartPenetrating ? Start : First.ImpactPoint;
 		return First.GetActor();
 	}

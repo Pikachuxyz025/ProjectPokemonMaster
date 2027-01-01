@@ -196,6 +196,15 @@ void UPokemonDamageGameplayAbilities::TickHeldMove(FGuid Id)
 	const bool bEmpty = HeldClock.bExhausted || Stamina->GetStamina() <= KINDA_SMALL_NUMBER;
 	if (bEmpty || HeldClock.Expired(Now))
 	{
+		if (bEmpty && ActiveHeldBeam.bEnabled)
+		{
+			ApplyHeldExhaustion(Id);
+			// State listeners can retire or replace the command synchronously.
+			if (HeldRunId != Id || GetSequencedCommandId() != Id)
+			{
+				return;
+			}
+		}
 		StopHeldMove(Id, bEmpty ?
 			FName(TEXT("Exhausted")) : FName(TEXT("Duration")), false);
 		return;

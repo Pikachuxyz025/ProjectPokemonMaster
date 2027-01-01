@@ -27,6 +27,8 @@
 #include "BlackboardKeyType_GameplayTag.h"
 #include "Combat/PokemonHeldExposure.h"
 #include "Combat/PokemonHeldBeamVisual.h"
+#include "CollisionQueryParams.h"
+#include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -1804,9 +1806,22 @@ ATTACK_TEST(HeldBeamOcclusion)
 	TestTrue(TEXT("Obstructed beam still costs stamina"), F.Stamina() < 90.f);
 	Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	const double ClearTime = F.AdvanceFrames(36);
+	const float ClearLoss = F.Loss();
+	TestTrue(TEXT("New contact cannot recover blocked time"), ClearLoss > 0.f && ClearLoss <= F.ExpectedLoss(ClearTime) + 0.002f);
+
+	// The pawn is at 450 and the aim point is at 650. Both traces not hit.
+	Box->SetWorldLocation(F.Pokemon->GetActorLocation() + FVector(575.f, 0.f, 0.f));
+	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	FHitResult WallHit;
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(HeldBeamOcclusion), false, F.Pokemon);
+	TestTrue(TEXT("Visibility sees the wall behind the defender"),
+		F.TestWorld.GetTestWorld()->LineTraceSingleByChannel(WallHit, F.Pokemon->GetActorLocation(),
+			F.Target.TargetLocation, ECC_Visibility, Query) && WallHit.GetActor() == Wall);
+	const double RearWallTime = F.AdvanceFrames(30);
+	TestTrue(TEXT("A wall behind the nearer pawn does not stop damage"), F.Loss() > ClearLoss);
 	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
 	F.CheckForcedStop(TEXT("InputEnded"));
-	TestTrue(TEXT("New contact cannot recover blocked time"), F.Loss() > 0.f && F.Loss() <= F.ExpectedLoss(ClearTime) + 0.002f);
+	TestTrue(TEXT("Wall changes do not bank any damage"), F.Loss() <= F.ExpectedLoss(ClearTime + RearWallTime) + 0.002f);
 	return true;
 }
 

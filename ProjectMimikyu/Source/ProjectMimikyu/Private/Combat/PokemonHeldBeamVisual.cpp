@@ -77,7 +77,7 @@ void APokemonHeldBeamVisual::RefreshVisual()
 	UNiagaraSystem* System = BeamFrame.System.Get();
 
 #if ENABLE_DRAW_DEBUG&&!UE_BUILD_SHIPPING
-	SetActorTickEnabled(!bHasLength && !System);
+	SetActorTickEnabled(bHasLength && !IsValid(System));
 #endif
 	if (Beam->IsActive() && (!bHasLength || Beam->GetAsset() != System || !IsValid(System)))
 	{
