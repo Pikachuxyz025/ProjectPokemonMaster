@@ -13,6 +13,7 @@
 #include "ActorComponents/PokemonImpactResolverComponent.h"
 #include "ActorComponents/PokemonIntentSequenceComponent.h"
 #include "ActorComponents/PokemonCombatStateComponent.h"
+#include "ActorComponents/PokemonFieldPresenceComponent.h"
 #include "ActorComponents/PokemonIncapacitationComponent.h"
 #include "ActorComponents/PokemonStaminaComponent.h"
 #include "GameplayTags/PokemonCombatGameplayTags.h"
@@ -24,10 +25,17 @@
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Object.h"
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Vector.h"
 #include "BlackboardKeyType_GameplayTag.h"
+#include "Combat/PokemonHeldExposure.h"
+#include "Combat/PokemonHeldBeamVisual.h"
+#include "EngineUtils.h"
+#include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "DataAssets/PokemonMoveDataAsset.h"
 #include "DataAssets/PokemonDataAsset.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Interfaces/PokemonCombatInterface.h"
 #include "Player/TrainerPlayerState.h"
+
 
 namespace PokemonAttackTests
 {
@@ -1610,6 +1618,257 @@ ATTACK_TEST(HeldRepeatExecutionFailure)
 		TestEqual(TEXT("One parent result"), F.IntentResults, 1);
 		TestEqual(TEXT("No second PP on failure"), F.RemainingPP(), 2);
 	}
+	return true;
+}
+
+namespace PokemonAttackTests
+{
+	// A fixed world aim beyond a live pawn exercises collision and the real GAS damage path.
+	struct FHeldBeamFixture : FFixture
+	{
+		APokemonJumpAutomationPawn* Defender = nullptr;
+
+		bool PrepareBeam(FAutomationTestBase& Test)
+		{
+			if (!PrepareRepeater(Test)) return false;
+			Move->HeldBeam.bEnabled = true;
+			Move->HeldBeam.PowerPerSecond = 20.f;
+			Move->HeldBeam.Range = 1200.f;
+			Move->HeldBeam.ExhaustionRecovery = 0.6f;
+
+			Defender = SpawnDefender();
+			if (!Test.TestNotNull(TEXT("Beam defender"), Defender)) return false;
+			Pokemon->PokemonDataAsset = NewObject<UPokemonDataAsset>(Pokemon);
+			Defender->PokemonDataAsset = NewObject<UPokemonDataAsset>(Defender);
+			Defender->SetIsCaught(false);
+			Pokemon->GetCharacterMovement()->SetComponentTickEnabled(false);
+			Defender->GetCharacterMovement()->SetComponentTickEnabled(false);
+			const FVector Origin = Pokemon->GetActorLocation();
+			Defender->SetActorLocation(Origin + FVector(450.f, 0.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+			Defender->SetActorEnableCollision(true);
+			auto* Capsule = Defender->GetCapsuleComponent();
+			Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			Capsule->SetCollisionObjectType(ECC_Pawn);
+			Capsule->SetCollisionResponseToAllChannels(ECR_Block);
+			Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+			Target.TargetLocation = Origin + FVector(650.f, 0.f, 0.f);
+
+			auto* OtherASC = Defender->GetPokemonASC();
+			if (!Test.TestNotNull(TEXT("Defender ASC"), OtherASC)) return false;
+			OtherASC->InitAbilityActorInfo(Defender, Defender);
+			OtherASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetMaxHealthAttribute(), 100.f);
+			OtherASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetHealthAttribute(), 100.f);
+			OtherASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetSpecialDefenseAttribute(), 30.f);
+			ASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetSpecialAttackAttribute(), 60.f);
+			const auto* Field = Defender->GetFieldPresenceComponent();
+			return Test.TestTrue(TEXT("Defender on field"), IsValid(Field) && !Field->IsPreparedForFieldRemoval())
+				&& Test.TestTrue(TEXT("Defender ASC bound"), OtherASC->GetAvatarActor() == Defender && Loss() == 0.f)
+				&& Test.TestTrue(TEXT("Live wild defender"), Defender->GetPokemonStatus() == EPokemonStatus::EPS_Wild
+					&& !Defender->HasTrainer() && !Defender->GetIsCaught() && !Defender->IsFainted()
+					&& Defender->CanBeCombatTargeted());
+		}
+
+		bool SendBeamPress()
+		{
+			// Configure this activation alone. Other tests share the native ranged ability class.
+			const FDelegateHandle Hook = ASC->AbilityActivatedCallbacks.AddLambda([](UGameplayAbility* Activated)
+				{
+					if (auto* Beam = Cast<UPokemonRangedAutomationAbility>(Activated))
+					{
+						Beam->MoveTypeTag = FGameplayTag::RequestGameplayTag(TEXT("PokemonMoves.MoveType.Special"));
+						Beam->MoveElementalType = EElementalType::EET_None;
+					}
+				});
+			const bool bSent = SendMoveEdge(Target.TargetLocation, 1, true);
+			ASC->AbilityActivatedCallbacks.Remove(Hook);
+			return bSent;
+		}
+
+		bool PressBeam()
+		{
+			return SendBeamPress() && RequireActiveAbility()
+				&& TestContext->TestTrue(TEXT("Paid beam"), Probe->bCommitSucceeded && Intent->HasHeldMove());
+		}
+
+		int32 VisualCount()
+		{
+			int32 Count = 0;
+			for (TActorIterator<APokemonHeldBeamVisual> It(TestWorld.GetTestWorld()); It; ++It)
+			{
+				if (It->GetOwner() == Pokemon && !It->IsActorBeingDestroyed()) ++Count;
+			}
+			return Count;
+		}
+
+		float Loss() const
+		{
+			return 100.f - Defender->GetPokemonASC()->GetNumericAttribute(UPokemonBaseAttributeSet::GetHealthAttribute());
+		}
+
+		float ExpectedLoss(double Seconds) const
+		{
+			// Neutral, 20 power/s, 60 Special Attack, 30 Special Defense.
+			const int32 Level = static_cast<IPokemonCombatInterface*>(Pokemon)->GetPokemonLevel();
+			return static_cast<float>(Seconds * (160.0 + 15.0 * Level) / 20.0);
+		}
+	};
+}
+
+ATTACK_TEST(HeldBeamExposure)
+{
+	FPokemonHeldExposure Exposure;
+	TestEqual(TEXT("First contact interval"), Exposure.TakeSlice(0.25, true), 0.25);
+	TestEqual(TEXT("Duplicate sample"), Exposure.TakeSlice(0.25, true), 0.0);
+	TestEqual(TEXT("Changed contact forfeits the interval"), Exposure.TakeSlice(0.50, false), 0.0);
+	TestEqual(TEXT("An older sample cannot rewind time"), Exposure.TakeSlice(0.375, true), 0.0);
+	TestEqual(TEXT("Only new continuous time counts"), Exposure.TakeSlice(0.625, true), 0.125);
+	return true;
+}
+
+ATTACK_TEST(HeldBeamInvalidSettings)
+{
+	FHeldBeamFixture F;
+	if (!F.PrepareBeam(*this)) return false;
+	F.Move->HeldBeam.Range = 0.f;
+	if (!F.SendBeamPress()) return false;
+	TestEqual(TEXT("Validation reached the beam ability"), F.Probe->Activations, 1);
+	TestFalse(TEXT("No commitment"), F.Probe->bCommitSucceeded);
+	TestFalse(TEXT("Rejected before starting"), F.Intent->HasHeldMove() || F.Command->IsCommandActive());
+	TestEqual(TEXT("Invalid beam spends no PP"), F.RemainingPP(), 3);
+	TestEqual(TEXT("Invalid beam spends no stamina"), F.Stamina(), 100.f);
+	TestEqual(TEXT("No rejected beam visual"), F.VisualCount(), 0);
+	return true;
+}
+
+ATTACK_TEST(HeldBeamReleaseAndInterruption)
+{
+	for (bool bRelease : { true, false })
+	{
+		FHeldBeamFixture F;
+		if (!F.PrepareBeam(*this) || !F.PressBeam()) return false;
+		const double Elapsed = F.AdvanceFrames(2);
+		TestEqual(TEXT("One visual per live command"), F.VisualCount(), 1);
+		TestEqual(TEXT("No free damage before first payment"), F.Loss(), 0.f);
+		if (bRelease) F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		else F.Intent->RevokeHeldMove(TEXT("CombatEnded"));
+		F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		F.CheckForcedStop(bRelease ? TEXT("InputEnded") : TEXT("CombatEnded"));
+		TestTrue(TEXT("Both endings settle stamina"), FMath::IsNearlyEqual(
+			static_cast<double>(F.Stamina()), 90.0 - 8.0 * Elapsed, 0.002));
+		const float Expected = bRelease ? F.ExpectedLoss(Elapsed) : 0.f;
+		TestTrue(TEXT("Only the matching input end pays fractional damage"), FMath::IsNearlyEqual(F.Loss(), Expected, 0.002f));
+		F.AdvanceFrames(40);
+		TestEqual(TEXT("Visual retired on release or combat exit"), F.VisualCount(), 0);
+		TestTrue(TEXT("No damage after retirement"), FMath::IsNearlyEqual(F.Loss(), Expected, 0.002f));
+		TestEqual(TEXT("Only the initial PP"), F.RemainingPP(), 2);
+	}
+	return true;
+}
+
+ATTACK_TEST(HeldBeamDeadline)
+{
+	FHeldBeamFixture F;
+	if (!F.PrepareBeam(*this)) return false;
+	F.Move->HeldMaxDuration = 0.5f;
+	if (!F.PressBeam()) return false;
+	F.AdvanceFrames(1);
+	F.AdvanceFrames(1, 0.375f);
+	F.AdvanceFrames(35);
+	TestEqual(TEXT("No visual left after the cap"), F.VisualCount(), 0);
+	TestEqual(TEXT("No nonfatal launch during a beam"), F.Defender->LaunchCalls, 0);
+	TestEqual(TEXT("Beam bypasses Blueprint pulses"), F.Probe->Pulses.Num(), 0);
+	TestTrue(TEXT("Deadline caps damage across a hitch"), FMath::IsNearlyEqual(F.Loss(), F.ExpectedLoss(0.5), 0.002f));
+	TestTrue(TEXT("Deadline caps the debit"), FMath::IsNearlyEqual(F.Stamina(), 86.f, 0.002f));
+	TestEqual(TEXT("One natural completion"), F.CommandResults, 1);
+	TestEqual(TEXT("Completed"), F.LastCommandOutcome, EPokemonAttackExecutionOutcome::Completed);
+	return true;
+}
+
+ATTACK_TEST(HeldBeamOcclusion)
+{
+	FHeldBeamFixture F;
+	if (!F.PrepareBeam(*this)) return false;
+	AActor* Wall = F.TestWorld.GetTestWorld()->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("Test wall"), Wall)) return false;
+	auto* Box = NewObject<UBoxComponent>(Wall);
+	Wall->SetRootComponent(Box);
+	Box->SetBoxExtent(FVector(15.f, 150.f, 150.f));
+	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Box->SetCollisionObjectType(ECC_WorldStatic);
+	Box->SetCollisionResponseToAllChannels(ECR_Block);
+	Box->SetWorldLocation(F.Pokemon->GetActorLocation() + FVector(225.f, 0.f, 0.f));
+	Box->RegisterComponent();
+	if (!F.PressBeam()) return false;
+	F.AdvanceFrames(30);
+	TestEqual(TEXT("Wall blocks damage"), F.Loss(), 0.f);
+	TestTrue(TEXT("Obstructed beam still costs stamina"), F.Stamina() < 90.f);
+	Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	const double ClearTime = F.AdvanceFrames(36);
+	F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+	F.CheckForcedStop(TEXT("InputEnded"));
+	TestTrue(TEXT("New contact cannot recover blocked time"), F.Loss() > 0.f && F.Loss() <= F.ExpectedLoss(ClearTime) + 0.002f);
+	return true;
+}
+
+ATTACK_TEST(HeldBeamRangeAndAlly)
+{
+	for (bool bAlly : { true, false })
+	{
+		FHeldBeamFixture F;
+		if (!F.PrepareBeam(*this)) return false;
+		if (!bAlly) F.Move->HeldBeam.Range = 200.f;
+		if (!F.PressBeam()) return false;
+		if (bAlly)
+		{
+			// Ownership changes after the initial contact, before the first paid sample.
+			F.Defender->SetPokemonTrainer(F.TrainerPawn);
+			TestTrue(TEXT("Both pawns share a trainer"), F.Defender->HasTrainer());
+		}
+		F.AdvanceFrames(30);
+		F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		F.CheckForcedStop(TEXT("InputEnded"));
+		TestEqual(bAlly ? TEXT("New ally protected") : TEXT("Distant defender beyond beam range"), F.Loss(), 0.f);
+		TestTrue(TEXT("Misses still cost stamina"), F.Stamina() < 90.f);
+	}
+	return true;
+}
+
+ATTACK_TEST(HeldBeamExhaustion)
+{
+	FHeldBeamFixture F;
+	if (!F.PrepareBeam(*this)) return false;
+	F.ASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetStaminaAttribute(), 12.f);
+	if (!F.PressBeam()) return false;
+	F.AdvanceFrames(40);
+	TestEqual(TEXT("Visual retired on exhaustion"), F.VisualCount(), 0);
+	TestTrue(TEXT("Only 0.25 seconds affordable"), FMath::IsNearlyEqual(F.Loss(), F.ExpectedLoss(0.25), 0.002f));
+	TestTrue(TEXT("Stamina empty"), FMath::IsNearlyZero(F.Stamina(), 0.002f));
+	TestEqual(TEXT("Natural exhaustion"), F.LastCommandOutcome, EPokemonAttackExecutionOutcome::Completed);
+	auto* States = F.Pokemon->GetCombatStateComponent();
+	if (!TestNotNull(TEXT("Combat states"), States)) return false;
+	const FGameplayTag Recovery = FPokemonCombatGameplayTags::Get().Combat_State_Recovering;
+	TestTrue(TEXT("Exhaustion leaves recovery active"), States->GetCombatStateRemainingTime(Recovery) > 0.f);
+	F.AdvanceFrames(70);
+	TestFalse(TEXT("Recovery expires"), States->HasCombatState(Recovery));
+	return true;
+}
+
+ATTACK_TEST(HeldBeamReleaseDuringDamage)
+{
+	FHeldBeamFixture F;
+	if (!F.PrepareBeam(*this) || !F.PressBeam()) return false;
+	auto& Changed = F.Defender->GetPokemonASC()->GetGameplayAttributeValueChangeDelegate(UPokemonBaseAttributeSet::GetHealthAttribute());
+	int32 Changes = 0;
+	const FDelegateHandle Hook = Changed.AddLambda([&](const FOnAttributeChangeData& Data)
+		{
+			if (Data.NewValue < Data.OldValue && ++Changes == 1) F.SendMoveEdge(F.Target.TargetLocation, 1, false);
+		});
+	F.AdvanceFrames(60);
+	Changed.Remove(Hook);
+	F.CheckForcedStop(TEXT("InputEnded"));
+	TestEqual(TEXT("Outer sample cannot recreate the visual"), F.VisualCount(), 0);
+	TestEqual(TEXT("Release cannot apply the same slice twice"), Changes, 1);
+	TestTrue(TEXT("Single debit matches damage"), FMath::IsNearlyEqual(F.Loss(), F.ExpectedLoss((90.0 - F.Stamina()) / 8.0), 0.002f));
 	return true;
 }
 

@@ -1149,13 +1149,17 @@ bool UPokemonDamageGameplayAbilities::CommitPokemonMove()
 		return false;
 	}
 
-	if (IsHeldMoveExecution())
+	auto* Move = Cast<UPokemonMoveDataAsset>(GetSourceObject(CurrentSpecHandle, ActorInfo));
+	if (Move && Move->HeldBeam.bEnabled && (!IsHeldMoveExecution() || !Move->bRepeatWhileHeld))
 	{
-		auto* Move = Cast<UPokemonMoveDataAsset>(GetSourceObject(CurrentSpecHandle, ActorInfo));
-		if (Move && Move->bRepeatWhileHeld)
-		{
-			return CommitRepeatingMove(CommitID, Move);
-		}
+		RecordSequencedActivationFailure(TEXT("HeldBeamRequiresRepeat"));
+		if (IsHeldMoveExecution())
+			EndSequencedExecution(CommitID, false);
+		return false;
+	}
+	if (IsHeldMoveExecution() && Move && Move->bRepeatWhileHeld)
+	{
+		return CommitRepeatingMove(CommitID, Move);
 	}
 
 	// Mark the paid activation before cost or cooldown callbacks can re-enter it.

@@ -378,6 +378,11 @@ GameplayTags.Abilities_RockSlide = UGameplayTagsManager::Get().AddNativeGameplay
 		FString("FlashCannon Ability Tag")
 	);
 
+	GameplayTags.Abilities_Flamethrower = UGameplayTagsManager::Get().AddNativeGameplayTag(
+		FName("Abilities.Flamethrower"),
+		FString("Flamethrower Ability Tag")
+	);
+
 	GameplayTags.Abilities_QuickAttack = UGameplayTagsManager::Get().AddNativeGameplayTag(
 		FName("Abilities.QuickAttack"),
 		FString("Quick Attack Ability Tag")

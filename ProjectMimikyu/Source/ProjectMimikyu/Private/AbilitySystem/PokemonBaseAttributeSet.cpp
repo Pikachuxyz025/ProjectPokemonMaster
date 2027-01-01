@@ -3,6 +3,7 @@
 
 #include "AbilitySystem/PokemonBaseAttributeSet.h"
 #include "AbilitySystem/PokemonAbilitySystemLibrary.h"
+#include "AbilitySystem/PokemonHeldBeamDamage.h"
 #include "Characters/Pokemon_Parent.h"
 #include "GameplayEffectExtension.h"
 #include "Interfaces/PokemonCombatInterface.h"
@@ -105,7 +106,8 @@ void UPokemonBaseAttributeSet::PostGameplayEffectExecute(const FGameplayEffectMo
 
 	if (Data.EvaluatedData.Attribute == GetIncomingDamageAttribute())
 	{
-		HandleIncomingDamage(Props);
+		const bool bBeam = Data.EffectSpec.Def && Data.EffectSpec.Def->IsA<UPokemonHeldBeamDamage>();
+		HandleIncomingDamage(Props, bBeam);
 	}
 
 	if (Data.EvaluatedData.Attribute == GetIncomingXPAttribute())
@@ -121,7 +123,7 @@ void UPokemonBaseAttributeSet::PostGameplayEffectExecute(const FGameplayEffectMo
 	}
 }
 
-void UPokemonBaseAttributeSet::HandleIncomingDamage(FEffectProperties& Props)
+void UPokemonBaseAttributeSet::HandleIncomingDamage(FEffectProperties& Props, bool bBeam)
 {
 	const float LocalIncomingDamage = GetIncomingDamage();
 	SetIncomingDamage(0.f);
@@ -129,8 +131,17 @@ void UPokemonBaseAttributeSet::HandleIncomingDamage(FEffectProperties& Props)
 	{
 		const float NewHealth = GetHealth() - LocalIncomingDamage;
 		SetHealth(FMath::Clamp(NewHealth, 0.f, GetMaxHealth()));
-		UE_LOG(LogTemp, Warning, TEXT("Damaged Health on %s. Health %f"), *Props.TargetAvatarActor->GetName(), GetHealth());
 
+		if (bBeam)
+		{
+			UE_LOG(LogTemp, Display, TEXT("[HeldBeam] Damage Source=%s Target=%s Amount=%.5f HP=%.5f"),
+				*GetNameSafe(Props.SourceAvatarActor), *GetNameSafe(Props.TargetAvatarActor), 
+				LocalIncomingDamage, GetHealth());
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Damaged Health on %s. Health %f"), *Props.TargetAvatarActor->GetName(), GetHealth());
+		}
 
 		const bool bFatal = NewHealth <= 0.f;
 		if (bFatal)
@@ -142,7 +153,7 @@ void UPokemonBaseAttributeSet::HandleIncomingDamage(FEffectProperties& Props)
 				TargetPokemon->HandleDefeatedBy(Props.SourceAvatarActor, UPokemonAbilitySystemLibrary::GetDeathImpulse(Props.EffectContext));
 			}
 		}
-		else
+		else if (!bBeam)
 		{
 			const FVector& KnockbackForce = UPokemonAbilitySystemLibrary::GetKnockbackForce(Props.EffectContext);
 			Props.TargetCharacter->LaunchCharacter(KnockbackForce, true, true);

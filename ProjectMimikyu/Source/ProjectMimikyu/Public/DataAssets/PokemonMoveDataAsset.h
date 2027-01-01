@@ -6,6 +6,7 @@ using namespace UP;
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "Characters/CharacterTypes.h"
+#include "Combat/PokemonHeldBeamSettings.h"
 #include "PokemonMoveDataAsset.generated.h"
 
 class UPokemonGameplayAbilities;
@@ -73,6 +74,10 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Command|Sustain",
 		meta = (EditCondition = "bRepeatWhileHeld", ClampMin = "0.05", ClampMax = "60.0"))
 	float HeldMaxDuration = 0.f;
+
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category= "Command|Sustain",
+		meta = (EditCondition = "bRepeatWhileHeld"))
+	FPokemonHeldBeamSettings HeldBeam;
 
 	// Describtive bool to determine if the move can be held down to sustain the move, or if it is a one time use move.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ConsumedStamina")

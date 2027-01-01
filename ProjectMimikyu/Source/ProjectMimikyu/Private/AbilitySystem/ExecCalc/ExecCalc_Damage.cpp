@@ -6,7 +6,9 @@
 #include "DataAssets/PokemonMoveDataAsset.h"
 #include "AbilitySystem/PokemonAbilitySystemLibrary.h"
 #include "AbilitySystem/PokemonBaseAttributeSet.h"
+#include "AbilitySystem/PokemonHeldBeamDamage.h"
 #include "AbilitySystemComponent.h"
+#include "GameFramework/Actor.h"
 #include "GameplayTags/PokemonGameplayTags.h"
 struct PokemonDamageStatics
 {
@@ -64,34 +66,67 @@ void UExecCalc_Damage::Execute_Implementation(const FGameplayEffectCustomExecuti
 	EvaluationParameters.TargetTags = TargetTags;
 #pragma endregion
 
-	float Random = FMath::RandRange(85.f, 100.f) / 100.f;
+	const bool bBeam = Spec.Def && Spec.Def->IsA<UPokemonHeldBeamDamage>();
+	if (bBeam && (!IsValid(SourceAvatar) || !SourceAvatar->HasAuthority()
+		|| !SourceCombatInterface || !IsValid(TargetAvatar) || !EffectContextHandle.IsValid()))
+	{
+		return;
+	}
+	 
+
+	
 	float Type = UPokemonAbilitySystemLibrary::GetSavedTypeMatchup(EffectContextHandle);
 	FGameplayTag MoveType = UPokemonAbilitySystemLibrary::GetDamageType(EffectContextHandle);
+
+	if(bBeam&&!MoveType.MatchesTagExact(GameplayTags.PokemonMoves_MoveType_Special))
+	{
+		return;
+	}
+
 	float BaseDamage = Spec.GetSetByCallerMagnitude(MoveType, false);
 	float SelectedDefenseStat = 0;
 	float SelectedAttackStat = 0;
 
-	//switch (MoveType)
-	//{
-	//case EMoveType::EMT_Physical:
+
 	if(MoveType.MatchesTagExact(GameplayTags.PokemonMoves_MoveType_Physical))
 	{
 		ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().DefenseDef, EvaluationParameters, SelectedDefenseStat);
-			ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().AttackDef, EvaluationParameters, SelectedAttackStat);
+		ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().AttackDef, EvaluationParameters, SelectedAttackStat);
 	}
 	else if (MoveType.MatchesTagExact(GameplayTags.PokemonMoves_MoveType_Special))
 	{
-		//	break;
-		//case EMoveType::EMT_Special:
-		ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().SpecialDefenseDef, EvaluationParameters, SelectedDefenseStat);
-		ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().SpecialAttackDef, EvaluationParameters, SelectedAttackStat);
-		//break;
-	//}
-	}
+		const bool bDefenseCaptured = ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().SpecialDefenseDef, EvaluationParameters, SelectedDefenseStat);
+		const bool bAttackCaptured = ExecutionParams.AttemptCalculateCapturedAttributeMagnitude(DamageStatics().SpecialAttackDef, EvaluationParameters, SelectedAttackStat);
 
+		if (bBeam && (!bDefenseCaptured || !bAttackCaptured
+			|| !FMath::IsFinite(SelectedAttackStat) || !FMath::IsFinite(SelectedDefenseStat)))
+		{
+			return;
+		}
+	}
+	
 	SelectedAttackStat = FMath::Max<float>(SelectedAttackStat, 0.f);
 	SelectedDefenseStat = FMath::Max<float>(SelectedDefenseStat, 0.f) + 50.f;
 
+	if (bBeam)
+	{
+		// BaseDamage already includes paid contact time. Preserve fractions even
+		// when the last interval is too short to deal one whole point.
+		if (!FMath::IsFinite(BaseDamage) || BaseDamage <= 0.f || !FMath::IsFinite(Type) || Type <= 0.f)
+		{
+			return;
+		}
+		const float SliceDamage = (100.f + SelectedAttackStat + 15.f * SourceCombatInterface->GetPokemonLevel())
+			* BaseDamage / (5.f * SelectedDefenseStat) * Type;
+		if (FMath::IsFinite(SliceDamage) && SliceDamage > 0.f)
+		{
+			OutExecutionOutput.AddOutputModifier(FGameplayModifierEvaluatedData(
+				UPokemonBaseAttributeSet::GetIncomingDamageAttribute(), EGameplayModOp::Additive, SliceDamage));
+		}
+		return;
+	}
+
+	float Random = FMath::RandRange(85.f, 100.f) / 100.f;
 	int32 DamageSent = ((100.f + SelectedAttackStat + (15.f * SourceCombatInterface->GetPokemonLevel())) * BaseDamage);
 	int32 FinalDamage = (((float)DamageSent / (float)SelectedDefenseStat) / 5.f) * Random * Type;
 

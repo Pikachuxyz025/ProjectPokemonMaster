@@ -71,6 +71,8 @@ bool UPokemonDamageGameplayAbilities::CommitRepeatingMove(FGuid Id, UPokemonMove
 
 	if (!World || !IsValid(Stamina) || !IsValid(Moves) || !Move->bSupportsHeldCommand
 		|| !MoveActionTag.MatchesTagExact(FPokemonGameplayTags::Get().PokemonMoves_MoveAction_Projectile)
+		|| (Move->HeldBeam.bEnabled && (!Move->HeldBeam.IsConfigured()
+			|| !MoveTypeTag.MatchesTagExact(FPokemonGameplayTags::Get().PokemonMoves_MoveType_Special)))
 		|| !FMath::IsFinite(BaseCost) || BaseCost < 0.f
 		|| !FMath::IsFinite(Stamina->GetStamina()) || Stamina->GetStamina() <= BaseCost + KINDA_SMALL_NUMBER
 		|| !HeldClock.Configure(World->GetTimeSeconds(), Move->HeldPulseInterval,
@@ -91,6 +93,10 @@ bool UPokemonDamageGameplayAbilities::CommitRepeatingMove(FGuid Id, UPokemonMove
 	HeldStamina = Stamina;
 	HeldSpendToken = Token;
 	HeldRunId = Id;
+	ActiveHeldBeam = Move->HeldBeam;
+	HeldExposure = FPokemonHeldExposure();
+	PreviousBeamTarget.Reset();
+	bExhaustionApplied = false;
 
 	// Apply cost has no return value. For the opt-in path use the same two
 	// writers directly and stop at the first failure. Neither is a pulse cost.
@@ -169,6 +175,24 @@ void UPokemonDamageGameplayAbilities::TickHeldMove(FGuid Id)
 		StopHeldMove(Id, TEXT("HeldStaminaLost"), true);
 		return;
 	}
+	// Credit only elapsed, paid contact. The terminal smaple belongs to
+	// this run even when duration precludes another pulse.
+	if (ActiveHeldBeam.bEnabled)
+	{
+		const bool bSampled = SampleHeldBeam(Id, false);
+		if (HeldRunId != Id || GetSequencedCommandId() != Id)
+		{
+			return;
+		}
+		Stamina = HeldStamina.Get();
+		if (!bSampled || !IsTrainerHoldingThisMove() || !Stamina
+			|| !Stamina->IsSustainedSpending(HeldSpendToken))
+		{
+			StopHeldMove(Id, TEXT("HeldBeamLost"), true);
+			return;
+		}
+	}
+
 	const bool bEmpty = HeldClock.bExhausted || Stamina->GetStamina() <= KINDA_SMALL_NUMBER;
 	if (bEmpty || HeldClock.Expired(Now))
 	{
@@ -178,18 +202,20 @@ void UPokemonDamageGameplayAbilities::TickHeldMove(FGuid Id)
 	}
 
 	const int32 Index = HeldClock.TakePulse(Now);
-	if (Index !=INDEX_NONE)
-	{if(!ResolveHeldAim(Aim)||!EmitHeldPulse(Id,Index,Aim))
+	if (Index != INDEX_NONE)
 	{
-		if (HeldRunId == Id) StopHeldMove(Id, TEXT("HeldEmissionFailed"), true);
-		return;
-	}
-	if (HeldRunId != Id || GetSequencedCommandId() != Id)
-	{
-		return;
-	}
-	UE_LOG(LogTemp, Display, TEXT("[HeldPulse] Command=%s Index=%d Elapsed=%.3f"),
-		*Id.ToString(), Index, Now - HeldClock.StartedAt);
+		// A beam keeps diagnostic pulse cadence without firing a second effect.
+		if (!ActiveHeldBeam.bEnabled&&(!ResolveHeldAim(Aim) || !EmitHeldPulse(Id, Index, Aim)))
+		{
+			if (HeldRunId == Id) StopHeldMove(Id, TEXT("HeldEmissionFailed"), true);
+			return;
+		}
+		if (HeldRunId != Id || GetSequencedCommandId() != Id)
+		{
+			return;
+		}
+		UE_LOG(LogTemp, Display, TEXT("[HeldPulse] Command=%s Index=%d Elapsed=%.3f"),
+			*Id.ToString(), Index, Now - HeldClock.StartedAt);
 	}
 
 	if (HeldRunId != Id || GetSequencedCommandId() != Id)
@@ -235,17 +261,26 @@ void UPokemonDamageGameplayAbilities::RetireHeldMove(FGuid Id)
 	TGuardValue<bool> Guard(bRetiringHeldMove, true);
 	HeldRunId.Invalidate();
 
-	// Final settlement is accounting only. It never emits on a release edge.
+	// Never emit a pulse here. Only an identified input end may finish
+    // a previously established beam contact. Interruptions settle cost alone.
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(HeldMoveTimer);
-		if (CommittedHeldCommandId == Id && !PayHeldTime(World->GetTimeSeconds()))
+		if (CommittedHeldCommandId == Id)
 		{
-			UE_LOG(LogTemp, Display, TEXT("[HeldPulse] Final settlement unavailable Command=%s"), *Id.ToString());
+			if (!PayHeldTime(World->GetTimeSeconds()))
+			{
+				UE_LOG(LogTemp, Display, TEXT("[HeldPulse] Final settlement unavailable Command=%s"), *Id.ToString());
+			}
+			else if (ActiveHeldBeam.bEnabled && SampleHeldBeam(Id, true) && HeldClock.bExhausted)
+			{
+				ApplyHeldExhaustion(Id);
+			}
 		}
 	}
 
-	UE_LOG(LogTemp, Display, TEXT("[HeldPulse] Retire Command=%s Pulses=%d"), *Id.ToString(),HeldClock.PulseCount);
+	ClearHeldBeam();
+
 	auto* Stamina = HeldStamina.Get();
 	const FGuid Token = HeldSpendToken;
 	HeldSpendToken.Invalidate();

@@ -8,6 +8,8 @@
 #include "Combat/PokemonImpactTypes.h"
 #include "Combat/PokemonExecutionTypes.h"
 #include "Combat/PokemonHeldMoveClock.h"
+#include "Combat/PokemonHeldBeamSettings.h"
+#include "Combat/PokemonHeldExposure.h"
 #include "GameplayTags/PokemonGameplayTags.h"
 #include "Combat/PokemonMeleeContact.h"
 #include "PokemonDamageGameplayAbilities.generated.h"
@@ -15,6 +17,7 @@
 class UAT_TickTask;
 class UPokemonMoveDataAsset;
 class UPokemonStaminaComponent;
+class APokemonHeldBeamVisual;
 
 UCLASS()
 class PROJECTMIMIKYU_API UPokemonDamageGameplayAbilities : public UPokemonGameplayAbilities
@@ -219,6 +222,18 @@ private:
 	FTimerHandle HeldMoveTimer;
 	FPokemonHeldMoveClock HeldClock;
 	bool bRetiringHeldMove = false;
+
+	bool SampleHeldBeam(FGuid Id, bool bReleaseTail);
+	void ClearHeldBeam();
+	void ApplyHeldExhaustion(FGuid Id);
+
+	UPROPERTY(Transient)
+	FPokemonHeldBeamSettings ActiveHeldBeam;
+
+	TWeakObjectPtr<APokemonHeldBeamVisual> HeldBeamVisual;
+	TWeakObjectPtr<APokemon_Parent> PreviousBeamTarget;
+	FPokemonHeldExposure HeldExposure;
+	bool bExhaustionApplied = false;
 
 	FGuid LastReportedWhiffCommandId;
 	FGuid RecoveryCommandId;
