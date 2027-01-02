@@ -189,6 +189,10 @@ public:
 #pragma region Final Aim Output
 	FAimData BuildAimData() const;
 
+	// Shared trace geometry for the local crosshair and a validated server view ray.
+	bool TraceAimRay(const FVector& ViewLocation, const FVector& ViewDirection,
+	FHitResult& OutHit,	const AActor* AdditionalIgnoredActor, bool bIncludePawns = false) const;
+
 	bool BuildProjectileAimData(const FVector& ProjectileSpawnLocation,float MaxProjectileSpeed, float ProjectileRadius,FAimData& OutAimData) const;
 #pragma endregion
 

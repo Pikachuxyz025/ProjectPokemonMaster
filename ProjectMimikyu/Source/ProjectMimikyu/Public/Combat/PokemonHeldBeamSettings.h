@@ -14,6 +14,10 @@ struct PROJECTMIMIKYU_API FPokemonHeldBeamSettings
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam")
 	bool bEnabled = false;
 
+	// While Focus Aim is held and unlocked, allow steering this beam in place.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam", meta = (EditCondition = "bEnabled"))
+	bool bAllowTrainerAim = false;
+
 	// Base move power per second of paid contact, before stats and type.
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam",
 		meta=(EditCondition="bEnabled",ClampMin="0.01",ClampMax="10000.0"))

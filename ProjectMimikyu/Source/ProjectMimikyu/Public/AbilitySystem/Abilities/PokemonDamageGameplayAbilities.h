@@ -8,6 +8,7 @@
 #include "Combat/PokemonImpactTypes.h"
 #include "Combat/PokemonExecutionTypes.h"
 #include "Combat/PokemonHeldMoveClock.h"
+#include "Combat/PokemonHeldAim.h"
 #include "Combat/PokemonHeldBeamSettings.h"
 #include "Combat/PokemonHeldExposure.h"
 #include "GameplayTags/PokemonGameplayTags.h"
@@ -222,6 +223,10 @@ private:
 	FTimerHandle HeldMoveTimer;
 	FPokemonHeldMoveClock HeldClock;
 	bool bRetiringHeldMove = false;
+	
+	// The input lease closes before the release tail. Keep the point with this run.
+	friend class UPokemonIntentSequenceComponent;
+	FPokemonHeldAim HeldAim;
 
 	bool SampleHeldBeam(FGuid Id, bool bReleaseTail);
 	void ClearHeldBeam();

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/NetSerialization.h"
 #include "GameFramework/Character.h"
 #include "Logging/LogMacros.h"
 #include "Interfaces/PlayerInterface.h"
@@ -31,6 +32,7 @@ class UEnhancedInputLocalPlayerSubsystem;
 class UTrainerQuickSlotComponent;
 class UTrainerThrowableComponent;
 class UCrowdObstacleAgentComponent;
+struct FPokemonHeldAim;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPartyUpdated,TArray<APokemon_Parent*>, PokemonParty);
@@ -86,6 +88,8 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerRequestCatchPokemonWithPokeball(APokemon_Parent* TargetPokemon, TSubclassOf<APokeBall> PokeballClass);
 
+	UFUNCTION(Client, Reliable)
+	void ClientHeldAimWindow(int32 MoveIndex, int64 Activation, FGuid CommandId, bool bOpen);
 protected:
 	// Unreal lifecycle
 	virtual void BeginPlay() override;
@@ -156,6 +160,20 @@ private:
 	UFUNCTION(Server,Reliable)
 	void ServerEndMoveInput(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation);
 
+	friend class UPokemonIntentComponent;
+
+	UFUNCTION(Server,Unreliable)
+	void ServerUpdateHeldAim(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation,
+		FGuid CommandId, int32 Revision, FVector_NetQuantize10 ViewOffset, FVector_NetQuantize10 ViewDirection);
+
+	UFUNCTION(Server,Reliable)
+	void ServerResetHeldAim(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation, FGuid CommandId,
+		int32 Revision);
+
+	void TickHeldAim();
+	FPokemonHeldAim* ResolveHeldAimInput(APokemon_Parent* ExpectedPokemon, int32 MoveIndex,
+		int64 Activation, FGuid CommandId) const;
+
 	UFUNCTION(Server, Reliable)
 	void ServerAddToCurrentParty(AActor* AddedActor);
 
@@ -196,6 +214,10 @@ private:
 	{
 		TWeakObjectPtr<APokemon_Parent>Pokemon;
 		int64 Activation = 0;
+		FGuid AimCommandId;
+		int32 AimRevision = 0;
+		double NextAimSendAt = 0.0;
+		bool bSentFocus = false;
 	};
 
 	TMap<int32, FMoveInput> MoveInputs;

@@ -16,6 +16,8 @@ class UPokemonJumpExecutionComponent;
 class UPokemonStaminaComponent;
 class ATrainerCharacter;
 class UPokemonMoveDataAsset;
+class UPokemonDamageGameplayAbilities;
+struct FPokemonHeldAim;
 
 // Owns ordered high-level actions; navigation continues to own all walk/jump segments.
 UCLASS(ClassGroup = (Pokemon), meta = (BlueprintSpawnableComponent))
@@ -64,6 +66,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Pokemon|Intent")
 	bool IsHeldMoveCommand(FGuid CommandId) const;
 
+	// Only a paid, active beam can grant its trainer an aim channel.
+	void OpenHeldAim(UPokemonDamageGameplayAbilities* Ability,FGuid CommandId);
+	FPokemonHeldAim* FindHeldAim(const ATrainerCharacter* Trainer,int32 MoveIndex,
+		int64 Activation, FGuid CommandId) const;
+	
 	bool IsRunningAttackExecutionForCommand(FGuid CommandId) const;
 
 	// Development-only input authorization for the current NavigateToLocation action.
@@ -173,6 +180,8 @@ private:
 	int64 HeldMoveActivation = 0;
 
 	FGuid HeldMoveIntentId;
+	FGuid HeldAimCommandId;
+	TWeakObjectPtr<UPokemonDamageGameplayAbilities> HeldAimAbility;
 
 	bool HasEligibleHeldMoveOwner() const;
 

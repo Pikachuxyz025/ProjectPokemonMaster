@@ -25,6 +25,7 @@
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Object.h"
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Vector.h"
 #include "BlackboardKeyType_GameplayTag.h"
+#include "Combat/PokemonHeldAim.h"
 #include "Combat/PokemonHeldExposure.h"
 #include "Combat/PokemonHeldBeamVisual.h"
 #include "CollisionQueryParams.h"
@@ -1638,36 +1639,39 @@ namespace PokemonAttackTests
 			Move->HeldBeam.Range = 1200.f;
 			Move->HeldBeam.ExhaustionRecovery = 0.6f;
 
-			Defender = SpawnDefender();
-			if (!Test.TestNotNull(TEXT("Beam defender"), Defender)) return false;
 			Pokemon->PokemonDataAsset = NewObject<UPokemonDataAsset>(Pokemon);
-			Defender->PokemonDataAsset = NewObject<UPokemonDataAsset>(Defender);
-			Defender->SetIsCaught(false);
 			Pokemon->GetCharacterMovement()->SetComponentTickEnabled(false);
-			Defender->GetCharacterMovement()->SetComponentTickEnabled(false);
-			const FVector Origin = Pokemon->GetActorLocation();
-			Defender->SetActorLocation(Origin + FVector(450.f, 0.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
-			Defender->SetActorEnableCollision(true);
-			auto* Capsule = Defender->GetCapsuleComponent();
+			ASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetSpecialAttackAttribute(), 60.f);
+			Target.TargetLocation = Pokemon->GetActorLocation() + FVector(650.f, 0.f, 0.f);
+			Defender = SpawnDefender();
+			return PrepareDefender(Defender, FVector(450.f, 0.f, 0.f));
+		}
+
+		bool PrepareDefender(APokemonJumpAutomationPawn* Other, FVector Offset)
+		{
+			if (!TestContext->TestNotNull(TEXT("Beam defender"), Other)) return false;
+			Other->PokemonDataAsset = NewObject<UPokemonDataAsset>(Other);
+			Other->SetIsCaught(false);
+			Other->GetCharacterMovement()->SetComponentTickEnabled(false);
+			Other->SetActorLocation(Pokemon->GetActorLocation() + Offset, false, nullptr, ETeleportType::TeleportPhysics);
+			Other->SetActorEnableCollision(true);
+			auto* Capsule = Other->GetCapsuleComponent();
 			Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 			Capsule->SetCollisionObjectType(ECC_Pawn);
 			Capsule->SetCollisionResponseToAllChannels(ECR_Block);
 			Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
-			Target.TargetLocation = Origin + FVector(650.f, 0.f, 0.f);
-
-			auto* OtherASC = Defender->GetPokemonASC();
-			if (!Test.TestNotNull(TEXT("Defender ASC"), OtherASC)) return false;
-			OtherASC->InitAbilityActorInfo(Defender, Defender);
+			auto* OtherASC = Other->GetPokemonASC();
+			if (!TestContext->TestNotNull(TEXT("Defender ASC"), OtherASC)) return false;
+			OtherASC->InitAbilityActorInfo(Other, Other);
 			OtherASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetMaxHealthAttribute(), 100.f);
 			OtherASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetHealthAttribute(), 100.f);
 			OtherASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetSpecialDefenseAttribute(), 30.f);
-			ASC->SetNumericAttributeBase(UPokemonBaseAttributeSet::GetSpecialAttackAttribute(), 60.f);
-			const auto* Field = Defender->GetFieldPresenceComponent();
-			return Test.TestTrue(TEXT("Defender on field"), IsValid(Field) && !Field->IsPreparedForFieldRemoval())
-				&& Test.TestTrue(TEXT("Defender ASC bound"), OtherASC->GetAvatarActor() == Defender && Loss() == 0.f)
-				&& Test.TestTrue(TEXT("Live wild defender"), Defender->GetPokemonStatus() == EPokemonStatus::EPS_Wild
-					&& !Defender->HasTrainer() && !Defender->GetIsCaught() && !Defender->IsFainted()
-					&& Defender->CanBeCombatTargeted());
+			const auto* Field = Other->GetFieldPresenceComponent();
+			return TestContext->TestTrue(TEXT("Defender on field"), IsValid(Field) && !Field->IsPreparedForFieldRemoval())
+				&& TestContext->TestTrue(TEXT("Defender ASC bound"), OtherASC->GetAvatarActor() == Other && LossOn(Other) == 0.f)
+				&& TestContext->TestTrue(TEXT("Live wild defender"), Other->GetPokemonStatus() == EPokemonStatus::EPS_Wild
+					&& !Other->HasTrainer() && !Other->GetIsCaught() && !Other->IsFainted()
+					&& Other->CanBeCombatTargeted());
 		}
 
 		bool SendBeamPress()
@@ -1702,10 +1706,12 @@ namespace PokemonAttackTests
 			return Count;
 		}
 
-		float Loss() const
+		static float LossOn(APokemonJumpAutomationPawn* Other)
 		{
-			return 100.f - Defender->GetPokemonASC()->GetNumericAttribute(UPokemonBaseAttributeSet::GetHealthAttribute());
+			return 100.f - Other->GetPokemonASC()->GetNumericAttribute(UPokemonBaseAttributeSet::GetHealthAttribute());
 		}
+
+		float Loss() const { return LossOn(Defender); }
 
 		float ExpectedLoss(double Seconds) const
 		{
@@ -1884,6 +1890,212 @@ ATTACK_TEST(HeldBeamReleaseDuringDamage)
 	TestEqual(TEXT("Outer sample cannot recreate the visual"), F.VisualCount(), 0);
 	TestEqual(TEXT("Release cannot apply the same slice twice"), Changes, 1);
 	TestTrue(TEXT("Single debit matches damage"), FMath::IsNearlyEqual(F.Loss(), F.ExpectedLoss((90.0 - F.Stamina()) / 8.0), 0.002f));
+	return true;
+}
+
+namespace PokemonAttackTests
+{
+	struct FHeldAimFixture : FHeldBeamFixture
+	{
+		FGuid Id;
+
+		bool Start(FAutomationTestBase& Test, bool bAllow = true)
+		{
+			if (!PrepareBeam(Test)) return false;
+			// Keep pulse deadlines away from the between-sample release check.
+			Move->HeldPulseInterval = 0.75f;
+			Move->HeldBeam.bAllowTrainerAim = bAllow;
+			if (!PressBeam()) return false;
+			Id = Command->GetActiveTrainerCommandId();
+
+			// Keep the trainer behind the caster and the controller facing +X.
+			auto* Movement = TrainerPawn->FindComponentByClass<UCharacterMovementComponent>();
+			auto* Controller = TrainerPawn->GetController();
+			if (!Test.TestNotNull(TEXT("Trainer movement"), Movement)
+				|| !Test.TestNotNull(TEXT("Trainer controller"), Controller)) return false;
+			Movement->SetComponentTickEnabled(false);
+			TrainerPawn->SetActorLocationAndRotation(Pokemon->GetActorLocation() - FVector(200.f, 0.f, 0.f),
+				FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+			Controller->SetControlRotation(FRotator::ZeroRotator);
+			return true;
+		}
+
+		// Invoke the same server entry points as a trainer. No local viewport or network driver required.
+		bool Send(int32 Revision, bool bReset = false, int64 Activation = 1, int32 Slot = 0,
+			FVector Direction = FVector(1., 1., 0.).GetSafeNormal(), FVector Offset = FVector::ZeroVector)
+		{
+			UFunction* Rpc = TrainerPawn->FindFunction(bReset ? TEXT("ServerResetHeldAim") : TEXT("ServerUpdateHeldAim"));
+			if (!TestContext->TestNotNull(TEXT("Held aim trainer RPC"), Rpc)) return false;
+			FStructOnScope Params(Rpc);
+			uint8* Data = Params.GetStructMemory();
+			auto* ActorProp = FindFProperty<FObjectProperty>(Rpc, TEXT("ExpectedPokemon"));
+			auto* SlotProp = FindFProperty<FIntProperty>(Rpc, TEXT("MoveIndex"));
+			auto* ActivationProp = FindFProperty<FInt64Property>(Rpc, TEXT("Activation"));
+			auto* RevisionProp = FindFProperty<FIntProperty>(Rpc, TEXT("Revision"));
+			const auto SetStruct = [Rpc, Data](FName Name, const auto& Value)
+				{
+					const auto* Prop = FindFProperty<FStructProperty>(Rpc, Name);
+					if (!Prop || !Prop->Struct || Prop->Struct->GetStructureSize() != static_cast<int32>(sizeof(Value))) return false;
+					Prop->CopyCompleteValue(Prop->ContainerPtrToValuePtr<void>(Data), &Value);
+					return true;
+				};
+			if (!TestContext->TestTrue(TEXT("Held aim parameters"),
+				Data && ActorProp && SlotProp && ActivationProp && RevisionProp && SetStruct(TEXT("CommandId"), Id)
+				&& (bReset || (SetStruct(TEXT("ViewDirection"), FVector_NetQuantizeNormal(Direction))
+					&& SetStruct(TEXT("ViewOffset"), FVector_NetQuantize10(Offset)))))) return false;
+
+			ActorProp->SetObjectPropertyValue_InContainer(Data, Pokemon);
+			SlotProp->SetPropertyValue_InContainer(Data, Slot);
+			ActivationProp->SetPropertyValue_InContainer(Data, Activation);
+			RevisionProp->SetPropertyValue_InContainer(Data, Revision);
+			TrainerPawn->ProcessEvent(Rpc, Data);
+			return true;
+		}
+
+		void Release()
+		{
+			SendMoveEdge(Target.TargetLocation, 1, false);
+			CheckForcedStop(TEXT("InputEnded"));
+			TestContext->TestEqual(TEXT("No extra activation"), Probe->Activations, 1);
+			TestContext->TestEqual(TEXT("No second PP debit"), RemainingPP(), 2);
+			TestContext->TestEqual(TEXT("Visual retired"), VisualCount(), 0);
+		}
+	};
+}
+
+ATTACK_TEST(HeldAimRate)
+{
+	FPokemonHeldAim Aim;
+	const FVector Point(450.f, 450.f, 0.f);
+	const FVector Forward = FVector::ForwardVector;
+	TestTrue(TEXT("Ordinary view ray"), FPokemonHeldAim::ValidRay(FVector::ZeroVector, Forward, Forward));
+	TestFalse(TEXT("Reject zero direction"), FPokemonHeldAim::ValidRay(FVector::ZeroVector, FVector::ZeroVector, Forward));
+	TestFalse(TEXT("Reject unnormalized direction"), FPokemonHeldAim::ValidRay(FVector::ZeroVector, Forward * 2.0, Forward));
+	TestFalse(TEXT("Reject excessive camera offset"), FPokemonHeldAim::ValidRay(Forward * 601.0, Forward, Forward));
+	TestFalse(TEXT("Reject view outside control cone"), FPokemonHeldAim::ValidRay(FVector::ZeroVector, -Forward, Forward));
+	FVector Result = FVector::ZeroVector;
+	TestTrue(TEXT("First sample admitted"), Aim.Admit(1, 1.0));
+	Aim.SetPoint(Point, 1.0);
+	TestFalse(TEXT("Burst throttled"), Aim.Admit(3, 1.025));
+	TestFalse(TEXT("Throttled revision still blocks older samples"), Aim.Admit(2, 1.060));
+	TestTrue(TEXT("Current sample remains usable"), Aim.TryOverride(1.29, Result) && Result == Point);
+	TestFalse(TEXT("Burst cannot refresh timeout"), Aim.TryOverride(1.31, Result));
+	TestTrue(TEXT("New packet after expiry"), Aim.Admit(4, 1.32));
+	Aim.SetPoint(Point, 1.32);
+	TestTrue(TEXT("Immediate reset bypasses rate limit"), Aim.Reset(5));
+	TestFalse(TEXT("Reset removes override"), Aim.TryOverride(1.33, Result));
+	TestFalse(TEXT("Delayed sample cannot undo reset"), Aim.Admit(4, 1.40));
+	return true;
+}
+
+ATTACK_TEST(HeldAimSweep)
+{
+	FHeldAimFixture F;
+	if (!F.Start(*this)) return false;
+	auto* Second = F.SpawnDefender();
+	if (!F.PrepareDefender(Second, FVector(450.f, 450.f, 0.f))) return false;
+	const FGuid Parent = F.Intent->GetCurrentSequence().IntentId;
+	const double Started = F.TestWorld.GetTestWorld()->GetTimeSeconds();
+	F.AdvanceFrames(14);
+	const float OriginalLoss = F.Loss();
+	const float Before = F.Stamina();
+	TestTrue(TEXT("Initial beam hits the first pawn"), OriginalLoss > 0.f);
+	// Trainer and muzzle see different angles to the second pawn. A camera
+	// channel that ignores its capsule would aim past it at distant scenery.
+	const FVector ToSecond = (Second->GetActorLocation() - F.TrainerPawn->GetActorLocation()).GetSafeNormal();
+	if (!F.Send(1, false, 1, 0, ToSecond)) return false;
+	TestEqual(TEXT("Aim RPC cannot spend"), F.Stamina(), Before);
+	TestEqual(TEXT("Aim RPC cannot deal damage"), F.LossOn(Second), 0.f);
+
+	// Wait for the first real sample instead of assuming an exact timer deadline.
+	for (int32 Frame = 0; Frame < 12 && F.Stamina() == Before; ++Frame) F.AdvanceFrames(1);
+	TestTrue(TEXT("Next paid sample arrived"), F.Stamina() < Before);
+	TestEqual(TEXT("No transfer to the new pawn on acquisition"), F.LossOn(Second), 0.f);
+	F.AdvanceFrames(13);
+	TestTrue(TEXT("Continued contact pays the second pawn"), F.LossOn(Second) > 0.f);
+	TestEqual(TEXT("Original pawn receives no diverted time"), F.Loss(), OriginalLoss);
+	TestEqual(TEXT("Same command"), F.Command->GetActiveTrainerCommandId(), F.Id);
+	TestEqual(TEXT("Same parent"), F.Intent->GetCurrentSequence().IntentId, Parent);
+	TestEqual(TEXT("Installed location unchanged"), F.Command->GetCommandTarget().TargetLocation, F.Target.TargetLocation);
+	TestEqual(TEXT("One visual throughout"), F.VisualCount(), 1);
+
+	// Release just after a paid sample. The final fraction still belongs to the second pawn.
+	const float LastDebit = F.Stamina();
+	for (int32 Frame = 0; Frame < 10 && F.Stamina() == LastDebit; ++Frame) F.AdvanceFrames(1);
+	const float SecondLoss = F.LossOn(Second);
+	const float PreRelease = F.Stamina();
+	F.AdvanceFrames(1);
+	TestEqual(TEXT("Release occurs between beam samples"), F.Stamina(), PreRelease);
+	const double Elapsed = F.TestWorld.GetTestWorld()->GetTimeSeconds() - Started;
+	F.Release();
+	TestEqual(TEXT("No snap back on release"), F.Loss(), OriginalLoss);
+	TestTrue(TEXT("Final fraction paid once to the steered pawn"), PreRelease > F.Stamina()
+		&& FMath::IsNearlyEqual(F.LossOn(Second) - SecondLoss, F.ExpectedLoss((PreRelease - F.Stamina()) / 8.0), 0.002f));
+	TestTrue(TEXT("Single continuous stamina clock"), FMath::IsNearlyEqual(
+		static_cast<double>(F.Stamina()), 90.0 - 8.0 * Elapsed, 0.002));
+	return true;
+}
+
+ATTACK_TEST(HeldAimResetAndOrdering)
+{
+	FHeldAimFixture F;
+	if (!F.Start(*this) || !F.Send(2)) return false;
+	F.AdvanceFrames(5);
+	if (!F.Send(1, true) || !F.Send(2, true)) return false;
+	F.AdvanceFrames(7);
+	TestEqual(TEXT("Old or duplicate reset cannot steal focus"), F.Loss(), 0.f);
+	if (!F.Send(3, true) || !F.Send(2)) return false;
+	F.AdvanceFrames(16);
+	TestTrue(TEXT("Reset restores original aim despite a delayed update"), F.Loss() > 0.f);
+	F.Release();
+	const float Loss = F.Loss();
+	if (!F.Send(4)) return false;
+	F.AdvanceFrames(20);
+	TestEqual(TEXT("Late update cannot deal damage"), F.Loss(), Loss);
+	TestEqual(TEXT("Late update cannot reopen the beam"), F.VisualCount(), 0);
+	TestEqual(TEXT("One terminal result"), F.CommandResults, 1);
+	return true;
+}
+
+ATTACK_TEST(HeldAimExpiry)
+{
+	FHeldAimFixture F;
+	if (!F.Start(*this) || !F.Send(1)) return false;
+	F.AdvanceFrames(21);
+	TestEqual(TEXT("Fresh steering keeps the beam off target"), F.Loss(), 0.f);
+	F.AdvanceFrames(32);
+	TestTrue(TEXT("Silence restores automatic aim without backfill"), F.Loss() > 0.f
+		&& F.Loss() <= F.ExpectedLoss(0.24) + 0.002f);
+	TestEqual(TEXT("Original command survives timeout"), F.Command->GetActiveTrainerCommandId(), F.Id);
+	F.Release();
+	return true;
+}
+
+ATTACK_TEST(HeldAimAdmission)
+{
+	for (bool bAllow : { false, true })
+	{
+		FHeldAimFixture F;
+		if (!F.Start(*this, bAllow)) return false;
+		if (!bAllow)
+		{
+			if (!F.Send(1)) return false;
+		}
+		else
+		{
+			const FGuid RealId = F.Id;
+			F.Id = FGuid::NewGuid();
+			if (!F.Send(1)) return false;
+			F.Id = RealId;
+			if (!F.Send(2, false, 2) || !F.Send(3, false, 1, 1)
+				|| !F.Send(4, false, 1, 0, -FVector::ForwardVector)
+				|| !F.Send(5, false, 1, 0, FVector(1., 1., 0.).GetSafeNormal(), FVector(900.f, 0.f, 0.f))) return false;
+		}
+		const double Elapsed = F.AdvanceFrames(19);
+		F.Release();
+		TestTrue(bAllow ? TEXT("Wrong identity or invalid view ignored") : TEXT("Opt-out preserves ordinary aim"),
+			FMath::IsNearlyEqual(F.Loss(), F.ExpectedLoss(Elapsed), 0.002f));
+	}
 	return true;
 }
 

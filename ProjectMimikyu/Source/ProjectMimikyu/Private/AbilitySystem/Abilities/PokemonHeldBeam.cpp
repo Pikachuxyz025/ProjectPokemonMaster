@@ -12,6 +12,7 @@
 #include "ActorComponents/PokemonStaminaComponent.h"
 #include "Characters/Pokemon_Parent.h"
 #include "CollisionQueryParams.h"
+#include "DrawDebugHelpers.h"
 #include "Combat/PokemonHeldBeamVisual.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DataAssets/PokemonDataAsset.h"
@@ -153,6 +154,11 @@ bool UPokemonDamageGameplayAbilities::SampleHeldBeam(FGuid Id, bool bReleaseTail
 		}
 		Aim = Target.TargetActor->GetActorLocation();
 	}
+	// ResolveHeldAim still checks the immutable command and target. A fresh point
+	// temporarily overrides only this sample, including an authorized release tail.
+	[[maybe_unused]] const bool bFocused = ActiveHeldBeam.bAllowTrainerAim && HeldAim.TryOverride(
+		World->GetTimeSeconds(), Aim);
+
 	const FCollisionQueryParams Query(SCENE_QUERY_STAT(PokemonHeldBeam), false, Source);
 	const FVector Start = PokemonHeldBeam::Origin(Source, *World, Query);
 	if (Start.ContainsNaN() || Aim.ContainsNaN())
@@ -162,6 +168,23 @@ bool UPokemonDamageGameplayAbilities::SampleHeldBeam(FGuid Id, bool bReleaseTail
 	FVector End = Start + (Aim - Start).GetClampedToMaxSize(ActiveHeldBeam.Range);
 	AActor* HitActor = PokemonHeldBeam::Trace(*World, Query, Start, End);
 	auto* Other = PokemonHeldBeam::EligibleTarget(HitActor, Source);
+
+	if (FPokemonHeldAim::DebugLevel() >= 2)
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("[HeldAim] Beam Command=%s Mode=%s Origin=%s Aim=%s Range=%.1f End=%s First=%s Eligible=%s Tail=%d"),
+			*Id.ToString(), bFocused ? TEXT("Focus") : TEXT("Original"),
+			*Start.ToString(), *Aim.ToString(), ActiveHeldBeam.Range, *End.ToString(),
+			*GetNameSafe(HitActor), *GetNameSafe(Other), bReleaseTail);
+#if ENABLE_DRAW_DEBUG && !UE_BUILD_SHIPPING
+		if (!World->IsNetMode(NM_DedicatedServer))
+		{
+			DrawDebugLine(World, Start, End, Other ? FColor::Green : FColor::Red, false, 0.075f, 0, 1.f);
+			DrawDebugPoint(World, Aim, 9.f, FColor::Yellow, false, 0.075f);
+		}
+#endif
+	}
+
 	const double Paid = FMath::Clamp(HeldClock.Accounted / HeldClock.Rate, 0.0, HeldClock.Duration);
 	const double Slice = HeldExposure.TakeSlice(Paid, Other && PreviousBeamTarget.Get() == Other);
 	PreviousBeamTarget = Other;
@@ -267,6 +290,7 @@ void UPokemonDamageGameplayAbilities::ClearHeldBeam()
 	PreviousBeamTarget.Reset();
 	HeldExposure = FPokemonHeldExposure();
 	ActiveHeldBeam = FPokemonHeldBeamSettings();
+	HeldAim = FPokemonHeldAim();
 	if (IsValid(Visual))
 	{
 		UE_LOG(LogTemp, Display, TEXT("[HeldBeam] VisualStop Command=%s Actor=%s"),

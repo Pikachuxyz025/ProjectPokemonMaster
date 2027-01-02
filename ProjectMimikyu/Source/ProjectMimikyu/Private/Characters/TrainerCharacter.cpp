@@ -272,6 +272,10 @@ void ATrainerCharacter::Tick(float DeltaTime)
 	{
 		HandleApplicationActivationChanged(false);
 	}
+	else if (bFocused && !MoveInputs.IsEmpty())
+	{
+		TickHeldAim();
+	}
 }
 
 bool ATrainerCharacter::HasCommandViewportFocus() const
@@ -300,6 +304,7 @@ void ATrainerCharacter::HandleApplicationActivationChanged(bool bActive)
 	{
 		bCommandViewportHadFocus = false;
 		RemovePokemonMoveset();
+		Input_EndFocusAim();
 		ClearMoveInputs(TEXT("FocusLost"));
 		ClearDodgeInputs();
 	}
@@ -310,6 +315,7 @@ void ATrainerCharacter::UnPossessed()
 	TGuardValue<bool> Retiring(bRetiringMoveInput, true);
 	RevokeCurrentHeldMove(TEXT("TrainerUnpossessed"));
 	RemovePokemonMoveset();
+	Input_EndFocusAim();
 	ClearMoveInputs(TEXT("Unpossessed"));
 	bCommandViewportHadFocus = false;
 	ClearDodgeInputs();
@@ -336,6 +342,7 @@ void ATrainerCharacter::OnRep_Controller()
 	{
 		bAreMovesSelectable = false;
 		bCommandViewportHadFocus = false;
+		Input_EndFocusAim();
 		ClearMoveInputs(TEXT("ControllerLost"));
 		ClearDodgeInputs();
 		LastHeldDefenseAcknowledgement = {};
@@ -1144,6 +1151,7 @@ void ATrainerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 		PokemonInput->BindAction(IA_ToggleLockOn, ETriggerEvent::Completed, this, &ATrainerCharacter::Input_ToggleLockOn);
 		PokemonInput->BindAction(IA_Aim, ETriggerEvent::Started, this, &ATrainerCharacter::Input_BeginFocusAim);
 		PokemonInput->BindAction(IA_Aim, ETriggerEvent::Completed, this, &ATrainerCharacter::Input_EndFocusAim);
+		PokemonInput->BindAction(IA_Aim, ETriggerEvent::Canceled, this, &ATrainerCharacter::Input_EndFocusAim);
 		PokemonInput->BindAction(IA_CommandMove, ETriggerEvent::Completed, this, &ATrainerCharacter::CommandPokemonMove);
 
 		PokemonInput->BindAbilityActions(InputConfig, this, &ThisClass::SelectMove, &ThisClass::EndMoveInput);

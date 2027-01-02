@@ -2,6 +2,8 @@
 
 
 #include "ActorComponents/TargetingComponent.h"
+#include "CollisionQueryParams.h"
+#include "Engine/World.h"
 #include "ActorComponents/TargetableComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Interfaces/TargetableInterface.h"
@@ -642,7 +644,7 @@ bool UTargetingComponent::GetViewPoint(FVector& OutLocation, FRotator& OutRotati
 	return true;
 }
 
-bool UTargetingComponent::PerformAimTrace(FHitResult& OutHit,const AActor* AdditionalIgnoredActor) const
+bool UTargetingComponent::PerformAimTrace(FHitResult& OutHit, const AActor* AdditionalIgnoredActor) const
 {
 	if (!GetWorld())
 	{
@@ -677,10 +679,21 @@ bool UTargetingComponent::PerformAimTrace(FHitResult& OutHit,const AActor* Addit
 
 	const bool bScreenToWorld = UGameplayStatics::DeprojectScreenToWorld(PC, CrosshairScreenLocation, CrosshairWorldLocation, CrosshairWorldDirection);
 
-		if (!bScreenToWorld)
-		{
-			return false;
-		}
+	if (!bScreenToWorld)
+	{
+		return false;
+	}
+
+	return TraceAimRay(CrosshairWorldLocation, CrosshairWorldDirection, OutHit, AdditionalIgnoredActor);
+}
+
+bool UTargetingComponent::TraceAimRay(const FVector& CrosshairWorldLocation, const FVector& CrosshairWorldDirection, 
+	FHitResult& OutHit, const AActor* AdditionalIgnoredActor, bool bIncludePawns) const
+{
+	if (!GetWorld() || !FMath::IsFinite(FreeAimTraceDistance) || FreeAimTraceDistance <= 0.f)
+	{
+		return false;
+	}
 
 	FVector Start = CrosshairWorldLocation;
 
@@ -700,6 +713,20 @@ bool UTargetingComponent::PerformAimTrace(FHitResult& OutHit,const AActor* Addit
 	}
 
 	const bool bHit = GetWorld()->LineTraceSingleByChannel(OutHit, Start, End, AimTraceChannel, Params);
+
+	if (bIncludePawns)
+	{
+		// Pawn capsules can ignore the camera channel. Coverage the off-axis
+		// muzzle on the nearer body, keeping any closer (or tied) cover.
+		FHitResult Body;
+		if (GetWorld()->LineTraceSingleByObjectType(Body, Start, End,
+			FCollisionObjectQueryParams(ECC_Pawn), Params) && (!bHit || Body.Time < OutHit.Time))
+		{
+
+			OutHit = Body;
+			return true;
+		}
+	}
 
 	if (!bHit)
 	{

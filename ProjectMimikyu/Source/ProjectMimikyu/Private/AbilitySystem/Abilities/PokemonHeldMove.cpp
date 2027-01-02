@@ -94,6 +94,7 @@ bool UPokemonDamageGameplayAbilities::CommitRepeatingMove(FGuid Id, UPokemonMove
 	HeldSpendToken = Token;
 	HeldRunId = Id;
 	ActiveHeldBeam = Move->HeldBeam;
+	HeldAim = FPokemonHeldAim();
 	HeldExposure = FPokemonHeldExposure();
 	PreviousBeamTarget.Reset();
 	bExhaustionApplied = false;
@@ -122,6 +123,11 @@ bool UPokemonDamageGameplayAbilities::CommitRepeatingMove(FGuid Id, UPokemonMove
 
 	CommittedHeldCommandId = Id;
 	TickHeldMove(Id); // The first pulse is synchronous and belongs to this one commit.
+	if (HeldRunId == Id && ActiveHeldBeam.bEnabled && ActiveHeldBeam.bAllowTrainerAim
+		&& IsTrainerHoldingThisMove())
+	{
+		Pokemon->GetIntentSequenceComponent()->OpenHeldAim(this, Id);
+	}
 	return HeldRunId == Id && IsTrainerHoldingThisMove();
 }
 

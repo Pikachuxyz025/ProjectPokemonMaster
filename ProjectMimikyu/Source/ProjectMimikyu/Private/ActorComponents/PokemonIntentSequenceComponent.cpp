@@ -178,6 +178,34 @@ bool UPokemonIntentSequenceComponent::CanInstallHeldMove(FGuid IntentId,const UP
 	return Command->ResolveMoveAtIndex(HeldMoveIndex, Reason) == Move;
 }
 
+void UPokemonIntentSequenceComponent::OpenHeldAim(UPokemonDamageGameplayAbilities* Ability, FGuid CommandId)
+{
+	if (!IsValid(Ability) || HeldAimCommandId.IsValid() || !IsHeldMoveCommand(CommandId)
+		|| !Command->OwnsActiveSequencedAbility(Ability, CommandId)
+		|| Ability->HeldRunId != CommandId || Ability->CommittedHeldCommandId != CommandId
+		|| !Ability->ActiveHeldBeam.bEnabled || !Ability->ActiveHeldBeam.bAllowTrainerAim)
+	{
+		return;
+	}
+	HeldAimCommandId = CommandId;
+	HeldAimAbility = Ability;
+	HeldMoveTrainer->ClientHeldAimWindow(HeldMoveIndex, HeldMoveActivation, CommandId, true);
+}
+
+FPokemonHeldAim* UPokemonIntentSequenceComponent::FindHeldAim(const ATrainerCharacter* Trainer,
+	int32 MoveIndex, int64 Activation, FGuid CommandId) const
+{
+	auto* Ability = HeldAimAbility.Get();
+	if (!Ability || HeldMoveTrainer.Get() != Trainer || HeldMoveIndex != MoveIndex
+		|| HeldMoveActivation != Activation || HeldAimCommandId != CommandId
+		|| Ability->HeldRunId != CommandId || Ability->bRetiringHeldMove
+		|| !IsHeldMoveCommand(CommandId) || !Command->OwnsActiveSequencedAbility(Ability, CommandId))
+	{
+		return nullptr;
+	}
+	return &Ability->HeldAim;
+}
+
 void UPokemonIntentSequenceComponent::ForgetHeldMove(FGuid IntentId)
 {
 	if (!IntentId.IsValid() || HeldMoveIntentId != IntentId)
@@ -185,9 +213,18 @@ void UPokemonIntentSequenceComponent::ForgetHeldMove(FGuid IntentId)
 		return;
 	}
 
+	if (HeldAimCommandId.IsValid())
+	{
+		const FGuid ClosingId = HeldAimCommandId;
+		HeldAimCommandId.Invalidate();
+		HeldAimAbility.Reset();
+		if (ATrainerCharacter* Trainer = HeldMoveTrainer.Get())
+		{
+			Trainer->ClientHeldAimWindow(HeldMoveIndex, HeldMoveActivation, ClosingId, false);
+		}
+	}
+
 	HeldMoveIntentId.Invalidate();
-	HeldMoveTrainer.Reset();
-	HeldMoveIndex = INDEX_NONE;
 	HeldMoveActivation = 0;
 }
 
