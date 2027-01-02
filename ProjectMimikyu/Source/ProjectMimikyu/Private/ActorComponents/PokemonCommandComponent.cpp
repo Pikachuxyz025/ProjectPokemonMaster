@@ -318,6 +318,14 @@ FName UPokemonCommandComponent::ValidateSequencedCommand(UPokemonMoveDataAsset* 
 		return TEXT("InvalidCommandTarget");
 	}
 
+	// An offensive beam cannot start with its caster as the enemy lock.
+	if (bHeldMove && Move->HeldBeam.bEnabled
+		&& Target.TargetType == EPokemonCommandTargetType::EnemyPokemon
+		&& Target.TargetActor.Get() == Pokemon)
+	{
+		return TEXT("HeldBeamSelfTarget");
+	}
+
 	FGameplayTag SlotTag;
 
 	if(bHeldMove)

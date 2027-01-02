@@ -225,6 +225,8 @@ void UPokemonIntentSequenceComponent::ForgetHeldMove(FGuid IntentId)
 	}
 
 	HeldMoveIntentId.Invalidate();
+	HeldMoveTrainer.Reset();
+	HeldMoveIndex = INDEX_NONE;
 	HeldMoveActivation = 0;
 }
 

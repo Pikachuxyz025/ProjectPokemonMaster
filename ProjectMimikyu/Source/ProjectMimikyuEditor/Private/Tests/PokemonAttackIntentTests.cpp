@@ -29,6 +29,7 @@
 #include "Combat/PokemonHeldExposure.h"
 #include "Combat/PokemonHeldBeamVisual.h"
 #include "CollisionQueryParams.h"
+#include "Engine/NetSerialization.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Components/BoxComponent.h"
@@ -1926,6 +1927,23 @@ namespace PokemonAttackTests
 		{
 			UFunction* Rpc = TrainerPawn->FindFunction(bReset ? TEXT("ServerResetHeldAim") : TEXT("ServerUpdateHeldAim"));
 			if (!TestContext->TestNotNull(TEXT("Held aim trainer RPC"), Rpc)) return false;
+
+			if (!bReset)
+			{ 
+				// Local ProcessEvent bypasses network serialization. Asize check alone
+				// cannot tell two equal-size vector serializers apart.
+				const auto* DirectionProp = FindFProperty<FStructProperty>(Rpc, TEXT("ViewDirection"));
+				const auto* OffsetProp = FindFProperty<FStructProperty>(Rpc, TEXT("ViewOffset"));
+				if (!TestContext->TestTrue(TEXT("Held aim RPC uses a network normal for direction"),
+					DirectionProp && DirectionProp->Struct
+					&& DirectionProp->Struct->GetFName() == FName(TEXT("Vector_NetQuantizeNormal")))
+					|| !TestContext->TestTrue(TEXT("Held aim RPC preserves tenths for the view offset"),
+						OffsetProp && OffsetProp->Struct
+						&& OffsetProp->Struct->GetFName() == FName(TEXT("Vector_NetQuantize10"))))
+				{
+					return false;
+				}
+			}
 			FStructOnScope Params(Rpc);
 			uint8* Data = Params.GetStructMemory();
 			auto* ActorProp = FindFProperty<FObjectProperty>(Rpc, TEXT("ExpectedPokemon"));
@@ -2068,6 +2086,18 @@ ATTACK_TEST(HeldAimExpiry)
 		&& F.Loss() <= F.ExpectedLoss(0.24) + 0.002f);
 	TestEqual(TEXT("Original command survives timeout"), F.Command->GetActiveTrainerCommandId(), F.Id);
 	F.Release();
+	return true;
+}
+
+ATTACK_TEST(HeldAimSelfTarget)
+{
+	FHeldAimFixture F;
+	if (!F.PrepareBeam(*this)) return false;
+	F.Target.TargetType = EPokemonCommandTargetType::EnemyPokemon;
+	F.Target.TargetActor = F.Pokemon;
+	F.Target.TargetLocation = F.Pokemon->GetActorLocation();
+	const FName Reason = F.Command->ValidateSequencedCommand(F.Move, F.Target, FGuid(), true);
+	TestEqual(TEXT("Reject caster as its own enemy before reservation"), Reason, FName(TEXT("HeldBeamSelfTarget")));
 	return true;
 }
 

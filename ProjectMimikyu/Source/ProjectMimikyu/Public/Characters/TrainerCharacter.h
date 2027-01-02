@@ -88,8 +88,7 @@ public:
 	UFUNCTION(Server, Reliable)
 	void ServerRequestCatchPokemonWithPokeball(APokemon_Parent* TargetPokemon, TSubclassOf<APokeBall> PokeballClass);
 
-	UFUNCTION(Client, Reliable)
-	void ClientHeldAimWindow(int32 MoveIndex, int64 Activation, FGuid CommandId, bool bOpen);
+	
 protected:
 	// Unreal lifecycle
 	virtual void BeginPlay() override;
@@ -157,14 +156,17 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerCallCommand(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation, const FAimData& AimData);
 
+	UFUNCTION(Client, Reliable)
+	void ClientHeldAimWindow(int32 MoveIndex, int64 Activation, FGuid CommandId, bool bOpen);
+
 	UFUNCTION(Server,Reliable)
 	void ServerEndMoveInput(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation);
 
-	friend class UPokemonIntentComponent;
+	friend class UPokemonIntentSequenceComponent;
 
 	UFUNCTION(Server,Unreliable)
 	void ServerUpdateHeldAim(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation,
-		FGuid CommandId, int32 Revision, FVector_NetQuantize10 ViewOffset, FVector_NetQuantize10 ViewDirection);
+		FGuid CommandId, int32 Revision, FVector_NetQuantize10 ViewOffset, FVector_NetQuantizeNormal ViewDirection);
 
 	UFUNCTION(Server,Reliable)
 	void ServerResetHeldAim(APokemon_Parent* ExpectedPokemon, int32 MoveIndex, int64 Activation, FGuid CommandId,

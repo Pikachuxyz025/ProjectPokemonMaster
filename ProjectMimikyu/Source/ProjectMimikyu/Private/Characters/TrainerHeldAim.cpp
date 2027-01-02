@@ -91,7 +91,13 @@ void ATrainerCharacter::TickHeldAim()
 			|| View.ContainsNaN() || Direction.ContainsNaN()) return;
 
 		Input.bSentFocus = true;
-		ServerUpdateHeldAim(Pokemon, Entry.Key, Input.Activation, Input.AimCommandId, ++Input.AimRevision,
+		const int32 Revision = ++Input.AimRevision;
+		if (FPokemonHeldAim::DebugLevel() >= 2)
+		{
+			UE_LOG(LogTemp, Display, TEXT("[HeldAim] Send Command=%s Revision=%d"),
+				*Input.AimCommandId.ToString(), Revision);
+		}
+		ServerUpdateHeldAim(Pokemon, Entry.Key, Input.Activation, Input.AimCommandId, Revision,
 			FVector_NetQuantize10(View - GetActorLocation()), FVector_NetQuantizeNormal(Direction));
 		return; // At most one active beam. Do not touch a map entry after a local RPC.
 	}
@@ -115,17 +121,42 @@ FPokemonHeldAim* ATrainerCharacter::ResolveHeldAimInput(APokemon_Parent* Expecte
 
 void ATrainerCharacter::ServerUpdateHeldAim_Implementation(APokemon_Parent* ExpectedPokemon,
 	int32 MoveIndex, int64 Activation, FGuid CommandId, int32 Revision,
-	FVector_NetQuantize10 ViewOffset, FVector_NetQuantize10 ViewDirection)
+	FVector_NetQuantize10 ViewOffset, FVector_NetQuantizeNormal ViewDirection)
 {
+	const auto Reject = [CommandId, Revision](const TCHAR* Reason)
+		{
+			if (FPokemonHeldAim::DebugLevel() >= 2)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[HeldAim] Reject Command=%s Revision=%d Reason=%s"),
+					*CommandId.ToString(), Revision, Reason);
+			}
+		};
 	auto* Aim = ResolveHeldAimInput(ExpectedPokemon, MoveIndex, Activation, CommandId);
-	if (!Aim || !IsValid(TargetingComponent.Get())
-		|| !FPokemonHeldAim::ValidRay(ViewOffset, ViewDirection, GetController()->GetControlRotation().Vector()))
+	if (!Aim || !IsValid(TargetingComponent.Get()))
 	{
+		Reject(TEXT("InactiveOrUnavailable"));
+		return;
+	}
+
+	const FVector Forward = GetController()->GetControlRotation().Vector();
+	if (!FPokemonHeldAim::ValidRay(ViewOffset, ViewDirection, Forward))
+	{
+		if (FPokemonHeldAim::DebugLevel() >= 2)
+		{
+			UE_LOG(LogTemp, Display, 
+				TEXT("[HeldAim] Reject Command=%s Revision=%d Reason=InvalidRay LengthSq=%.6f Offset=%.2f Dot=%.4f"),
+				*CommandId.ToString(), Revision, ViewDirection.SizeSquared(), ViewOffset.Size(),
+				FVector::DotProduct(ViewDirection, Forward));
+		}
 		return;
 	}
 
 	const double Now = GetWorld()->GetTimeSeconds();
-	if (!Aim->Admit(Revision, Now)) return;
+	if (!Aim->Admit(Revision, Now)) 
+	{
+		Reject(TEXT("OutOfOrderOrThrottled"));
+		return;
+	}
 
 	// Only a camera ray crosses the network. Resolve a raw point here, then the
 	// paid beam sample independently tests reach, cover and eligible bodies.
@@ -133,7 +164,11 @@ void ATrainerCharacter::ServerUpdateHeldAim_Implementation(APokemon_Parent* Expe
 	const FVector Direction = ViewDirection.GetSafeNormal();
 	const FVector View = GetActorLocation() + ViewOffset;
 	if (!TargetingComponent->TraceAimRay(View, Direction, Pick, ExpectedPokemon, true)
-		|| Pick.ImpactPoint.ContainsNaN() || Pick.bStartPenetrating) return;
+		|| Pick.ImpactPoint.ContainsNaN() || Pick.bStartPenetrating) 
+	{
+		Reject(TEXT("InvalidPick"));
+		return;
+	}
 
 	// A trace ending exactly on a surface can miss it by rounding error.
 	// Step just through the pick. The existing muzzle trace still caps range.
